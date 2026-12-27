@@ -209,7 +209,6 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1 `
   -Version 0.1.11 `
   -VersionCode 20315 `
-  -PkgUrlBase https://cos.swszz.cn/smallest_control
 
 # 只重新打包，复用已有产物
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild
@@ -294,14 +293,13 @@ Minima 修改的是**机器级**设置，这些位置普通权限写不了：
 
 更新链路的四道检查（顺序执行，任一不过即中止）：
 
-1. **清单走 HTTPS**：`https://cos.swszz.cn/smallest_control/latest.json`，经 TLS 传输，地址硬编码在后端，**不接受界面或清单传入的新地址**
 2. **字段白名单校验**：`version` / `version_code` / `pkg_url` 必须存在；`sha256` 必须是 64 位十六进制；`size` 必须落在 1 B – 256 MB
 3. **同域限制**：更新包的域名必须与清单域名完全一致，清单指向 `example.com` 之类的外部地址会直接拒绝
 4. **完整性校验**：下载后先比字节数，再比 SHA-256；不一致即中止，绝不执行
 
 替换过程同样可回滚：旧程序先备份为 `Minima.exe.bak`，新版本启动后必须写出健康探针文件，否则自动回滚到旧版本；更新目录 `%LOCALAPPDATA%\Minima\updates\` 在成功后清理。全程用内存中的 `EncodedCommand` 执行，不落地可被预写的 `.ps1` 脚本。
 
-**当前保证的边界（如实说明）**：现阶段的校验是「TLS + 同域 + 尺寸 + SHA-256」，**尚不包含 Authenticode 签名验证**，清单本身也未做数字签名。也就是说，信任锚点目前是你的设备和 `cos.swszz.cn` 这个域。取得 SignPath 证书后，更新器会增加「更新包签名者必须是 SignPath Foundation 签发的预期主体」这一道校验，届时本段会同步更新。
+**当前保证的边界（如实说明）**：现阶段的校验是「TLS + 同域 + 尺寸 + SHA-256」，**尚不包含 Authenticode 签名验证**，清单本身也未做数字签名。。取得 SignPath 证书后，更新器会增加「更新包签名者必须是 SignPath Foundation 签发的预期主体」这一道校验，届时本段会同步更新。
 
 <details>
 <summary><b>English: Permissions, autostart and updates</b></summary>
@@ -377,7 +375,6 @@ $env:CARGO_TARGET_DIR = "$env:USERPROFILE\.cache\minima-target"
 | :--- | :--- |
 | 应用版本 | `0.1.11` |
 | 版本代码 | `20315` |
-| 更新清单 | `https://cos.swszz.cn/smallest_control/latest.json` |
 | 界面预览 | `https://mnm.swszz.cn/index.html` |
 | 最低系统 | Windows 11 x64 |
 
