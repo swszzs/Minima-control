@@ -167,11 +167,49 @@ if ($hostTriple -match 'gnu$' -and $mingwBin -and (Test-Path (Join-Path $mingwBi
   & (Join-Path $mingwBin "windres.exe") -i $setupRc -o $resObj 2>$null
   if ($LASTEXITCODE -eq 0) { $linkArgs = @("-C", "link-arg=$resObj") } else { Write-Warning "安装包版本资源编译失败，安装包将不带版本信息" }
 } elseif ($hostTriple -match 'msvc$') {
+  $resFile = Join-Path $targetDir "minima_setup.res"
+  # rc.exe 默认不在 PATH 中（VS 开发者环境才会注入），这里依次尝试常见位置
+  $rcExe = $null
   $rcCmd = Get-Command rc.exe -ErrorAction SilentlyContinue
-  if ($rcCmd) {
-    $resFile = Join-Path $targetDir "minima_setup.res"
-    & $rcCmd.Source /nologo /fo $resFile $setupRc 2>$null
-    if ($LASTEXITCODE -eq 0) { $linkArgs = @("-C", "link-arg=$resFile") } else { Write-Warning "安装包版本资源编译失败，安装包将不带版本信息" }
+  if ($rcCmd) { $rcExe = $rcCmd.Source }
+  if (-not $rcExe) {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+      $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+      if ($vsPath) {
+        $msvcRoot = Join-Path $vsPath "VC\Tools\MSVC"
+        if (Test-Path $msvcRoot) {
+          $latest = Get-ChildItem $msvcRoot -Directory | Sort-Object Name -Descending | Select-Object -First 1
+          if ($latest) {
+            foreach ($arch in @("Hostx64\x64", "Hostx64\x86", "Hostx86\x64")) {
+              $cand = Join-Path $latest.FullName ("bin\" + $arch + "\rc.exe")
+              if (Test-Path $cand) { $rcExe = $cand; break }
+            }
+          }
+        }
+      }
+    }
+  }
+  if (-not $rcExe) {
+    $sdkRoot = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
+    if (Test-Path $sdkRoot) {
+      $sdkVer = Get-ChildItem $sdkRoot -Directory | Where-Object { $_.Name -match '^\d+\.' } | Sort-Object Name -Descending | Select-Object -First 1
+      if ($sdkVer) {
+        foreach ($arch in @("x64", "x86")) {
+          $cand = Join-Path $sdkVer.FullName "$arch\rc.exe"
+          if (Test-Path $cand) { $rcExe = $cand; break }
+        }
+      }
+    }
+  }
+  if ($rcExe) {
+    Write-Host "版本资源编译器: $rcExe"
+    & $rcExe /nologo /fo $resFile $setupRc 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+      $linkArgs = @("-C", "link-arg=$resFile")
+    } else {
+      Write-Warning "rc.exe 编译版本资源失败，安装包将不带版本信息"
+    }
   } else {
     Write-Warning "未找到 rc.exe，安装包将不带版本信息"
   }
