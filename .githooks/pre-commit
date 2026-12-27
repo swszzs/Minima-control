@@ -1,0 +1,52 @@
+#!/bin/sh
+# ============================================================
+# Minima 提交前敏感信息检查
+# 安装：在仓库根目录执行  git config core.hooksPath .githooks
+# 说明：只检查本次暂存的新增行，命中任意规则即阻止提交
+# ============================================================
+set -u
+
+fail=0
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
+[ -z "$staged" ] && exit 0
+
+added=$(git diff --cached -U0 -- $staged 2>/dev/null | grep '^+' | grep -v '^+++')
+[ -z "$added" ] && exit 0
+
+report() {
+  echo ""
+  echo "✗ $1"
+  echo "$2" | head -5 | sed 's/^/    /'
+  fail=1
+}
+
+# 1. 本机用户名（Windows 的 USERNAME / Unix 的 USER）
+me="${USERNAME:-${USER:-}}"
+if [ -n "$me" ]; then
+  hit=$(echo "$added" | grep -Fn "$me")
+  [ -n "$hit" ] && report "出现了本机用户名「$me」，请改成占位符（如 User）" "$hit"
+fi
+
+# 2. 绝对路径里的真实用户名（占位符 User 除外）
+hit=$(echo "$added" | grep -En 'C:\\Users\\([^U]|U[^s]|Us[^e]|Use[^r])')
+[ -n "$hit" ] && report "出现 C:\\Users\\ 下的真实路径，请改成 C:\\Users\\User" "$hit"
+
+# 3. 私钥
+hit=$(echo "$added" | grep -En 'BEGIN [A-Z ]*PRIVATE KEY')
+[ -n "$hit" ] && report "出现私钥内容" "$hit"
+
+# 4. 硬编码凭据（赋值给引号字面量的情况）
+hit=$(echo "$added" | grep -En "(password|passwd|secret|api[_-]?key|access[_-]?key)[[:space:]]*[:=][[:space:]]*[\"']")
+[ -n "$hit" ] && report "疑似硬编码密码 / 密钥" "$hit"
+
+# 5. 常见密钥文件
+hit=$(echo "$staged" | grep -En '\.(pem|key|pfx|p12)$|^\.env|\bid_rsa|\bid_ed25519')
+[ -n "$hit" ] && report "暂存了疑似密钥 / 环境变量文件" "$hit"
+
+if [ "$fail" -ne 0 ]; then
+  echo ""
+  echo "提交已阻止。请移除上述内容后重新提交；确有需要可用 git commit --no-verify 跳过。"
+  exit 1
+fi
+
+exit 0
