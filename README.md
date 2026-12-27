@@ -20,6 +20,17 @@
 > **代码签名**：免费代码签名由 [SignPath.io](https://about.signpath.io/) 提供，证书由 [SignPath Foundation](https://signpath.org/) 签发。<br>
 > 各角色分工见 [代码签名策略](CODE_SIGNING_POLICY.md)，数据处理方式见 [隐私政策](PRIVACY.md)，许可条款见 [MIT License](LICENSE)。
 
+## Overview
+
+**Minima** is an open-source (MIT) Windows 11 performance and system-optimization console written in Rust (wry / tao) with a React UI rendered in WebView2. It brings the everyday tuning tasks — live metrics, game mode, startup and service management, bloatware cleanup, GPU / memory inspection, network tools, update checks — into one native window.
+
+- **Runs 100% on the local device.** No telemetry, no account, no analytics, no crash reporting, no advertising, no bundled installers, no affiliate links. The only outbound request is a version check against one fixed URL (`https://cos.swszz.cn/smallest_control/latest.json`), which carries nothing but standard HTTPS request headers.
+- **Every change is reversible.** Each registry, service, power-scheme and startup-item modification is stored in a local SQLite database with its `before` / `after` values, and can be reverted item by item or all at once. Destructive actions require an explicit confirmation dialog.
+- **Administrator rights are required and documented.** Minima writes machine-wide settings (HKLM, services, power schemes), so it requests elevation via its manifest. A scheduled task named `Minima` starts it at logon with highest privileges without a UAC prompt; this is listed — together with how to switch it off — in [Permissions, autostart and updates](#权限自启与自动更新).
+- **Updates are verified, not trusted blindly.** The manifest is fetched over HTTPS, must stay on the same host as the update package, and the package must match a declared size and SHA-256 before the running binary is replaced; a failed health probe after replacement rolls back to the previous version. Authenticode verification will be added to the updater once signing is available — see the same section for the exact current guarantees.
+
+Documents: [Privacy policy](PRIVACY.md) · [Code signing policy](CODE_SIGNING_POLICY.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [MIT License](LICENSE)
+
 
 > 把「看性能」「清垃圾」「关后台」「调显卡」「改网络」这些散落在任务管理器、注册表、组策略和各家驱动面板里的操作，收拢到一个原生窗口里 —— 并且对每一次系统写入都留下备份与还原记录。
 
@@ -39,6 +50,7 @@
 - [数据与配置](#数据与配置)
 - [自动更新](#自动更新)
 - [安全设计](#安全设计)
+- [权限、自启与自动更新](#权限自启与自动更新)
 - [第三方组件](#第三方组件)
 - [常见问题](#常见问题)
 - [版本信息](#版本信息)
@@ -240,10 +252,79 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild
 
 | 面向 | 措施 |
 | :--- | :--- |
-| 权限 | 默认 `requireAdministrator` 清单；构建期可用 `MINIMA_TEST_NO_MANIFEST=1` 临时降为 `asInvoker`（仅测试） |
+| 权限 | 默认 `requireAdministrator` 清单；构建期可用 `MINIMA_TEST_NO_MANIFEST=1` 临时降为 `asInvoker`（仅测试）。提权必要性、自启任务与关闭方式见 [权限、自启与自动更新](#权限自启与自动更新) |
 | 界面 | 严格 CSP、导航白名单、IPC 来源校验，不加载任何远程内容 |
 | 系统调用 | 统一走 `System32` 绝对路径，不落地临时提权脚本 |
 | 数据 | 所有写入本地 SQLite，不联网上报；仅更新检查为出站请求 |
+
+## 权限、自启与自动更新
+
+这一节把程序会以高权限做的**全部**事情列清楚，包括默认值和关闭方法。没有隐藏行为：除下表所列，Minima 不会创建服务、不会驻留后台驱动、不会预装卸载器之外的其他组件。
+
+### 为什么需要管理员权限
+
+Minima 修改的是**机器级**设置，这些位置普通权限写不了：
+
+| 操作 | 需要提权的目标位置 |
+| :--- | :--- |
+| 电源方案、核心停放、处理器性能 | `HKLM\SYSTEM\CurrentControlSet\Control\Power` |
+| 启动项、服务启停与启动类型 | `HKLM\SYSTEM\CurrentControlSet\Services`、计划任务库 |
+| 预装应用移除、系统清理范围判定 | 系统组件目录与 `HKLM` 软件配置单元 |
+| 网络参数（TCP 全局参数、DNS） | `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip` |
+| 显卡相关注册表项 | `HKLM\SYSTEM\CurrentControlSet\Control\Class` |
+
+因此可执行文件的清单声明 `requireAdministrator`，**从资源管理器或安装包首次启动时一定会弹出 UAC**，没点「是」程序不运行。
+
+### 行为清单（含默认值）
+
+| 行为 | 触发条件 | 默认状态 | 如何关闭 / 撤销 |
+| :--- | :--- | :--- | :--- |
+| 请求管理员权限（UAC 弹窗） | 每次手动启动 | 必有 | 无法关闭，程序必须提权才能工作 |
+| 登录自启：计划任务 `Minima`（`RunLevel=Highest`，`LogonType=Interactive`） | 用户登录时 | **开启** | 设置页关闭「开机自启」（任务会被删除）；或手动在「任务计划程序」删除名为 `Minima` 的任务 |
+| 以最高权限静默启动（自启任务带来的效果，**不再弹 UAC**） | 由上一行的任务触发 | 随自启开启 | 关闭开机自启即消除 |
+| 检查更新（`HTTPS GET` 单一固定地址） | 启动后 | 开启 | 设置页关闭更新检查 |
+| 下载更新包并替换自身 | 用户手动点「安装」；或用户主动开启「自动更新」后 | **关闭**（默认只提示有新版本） | 保持关闭即可，更新需手动确认 |
+| 释放并运行 `PresentMon.exe` 采集帧率 | 打开游戏页并开始采集时 | 按需 | 关闭帧率采集；文件位于 `%LOCALAPPDATA%\Minima\tools\`，可随时删除 |
+| 修改系统设置 | 用户点击具体优化项 | — | 每项都有确认弹窗；所有改动写入 `changes` 表，可逐项或一键还原 |
+
+> [!NOTE]
+> 关于「不隐瞒程序行为」：自启任务以最高权限静默启动，是 Minima 权限模型里最需要透明的一条。如果你不需要登录即启动，请在设置页关掉「开机自启」，任务会被直接删除，不留残余。
+
+### 更新包如何校验
+
+更新链路的四道检查（顺序执行，任一不过即中止）：
+
+1. **清单走 HTTPS**：`https://cos.swszz.cn/smallest_control/latest.json`，经 TLS 传输，地址硬编码在后端，**不接受界面或清单传入的新地址**
+2. **字段白名单校验**：`version` / `version_code` / `pkg_url` 必须存在；`sha256` 必须是 64 位十六进制；`size` 必须落在 1 B – 256 MB
+3. **同域限制**：更新包的域名必须与清单域名完全一致，清单指向 `example.com` 之类的外部地址会直接拒绝
+4. **完整性校验**：下载后先比字节数，再比 SHA-256；不一致即中止，绝不执行
+
+替换过程同样可回滚：旧程序先备份为 `Minima.exe.bak`，新版本启动后必须写出健康探针文件，否则自动回滚到旧版本；更新目录 `%LOCALAPPDATA%\Minima\updates\` 在成功后清理。全程用内存中的 `EncodedCommand` 执行，不落地可被预写的 `.ps1` 脚本。
+
+**当前保证的边界（如实说明）**：现阶段的校验是「TLS + 同域 + 尺寸 + SHA-256」，**尚不包含 Authenticode 签名验证**，清单本身也未做数字签名。也就是说，信任锚点目前是你的设备和 `cos.swszz.cn` 这个域。取得 SignPath 证书后，更新器会增加「更新包签名者必须是 SignPath Foundation 签发的预期主体」这一道校验，届时本段会同步更新。
+
+<details>
+<summary><b>English: Permissions, autostart and updates</b></summary>
+
+Minima needs administrator rights because it writes machine-wide settings (HKLM power/service/network keys, scheduled tasks, system component paths). Its manifest therefore declares `requireAdministrator`, so **every manual launch shows a UAC prompt**; declining it means the app does not run.
+
+What it does at high privilege — complete list, with defaults:
+
+| Behaviour | Trigger | Default | How to turn it off |
+| :--- | :--- | :--- | :--- |
+| UAC elevation prompt | every manual launch | always | cannot be disabled (required to work) |
+| Logon autostart: scheduled task `Minima`, `RunLevel=Highest`, `LogonType=Interactive` | user logon | **ON** | disable "Start with Windows" in Settings (task is deleted), or delete the `Minima` task in Task Scheduler |
+| Silent highest-privilege launch (consequence of the task above, **no UAC prompt**) | the task above | tied to autostart | turning autostart off removes it |
+| Update check (`HTTPS GET`, one hard-coded URL) | after startup | ON | disable update checks in Settings |
+| Downloading an update and replacing its own binary | user clicks "Install", or user enables "automatic updates" | **OFF** (notify only) | leave it off; installation always requires confirmation |
+| Extract and run `PresentMon.exe` for frame-time capture | opening the game page and starting capture | on demand | stop capture; the file lives in `%LOCALAPPDATA%\Minima\tools\` and can be deleted |
+| Modify system settings | user clicks a specific tweak | — | confirmation dialog per action; all changes are recorded with before/after and can be reverted |
+
+Update verification currently consists of four checks: (1) the manifest is fetched over TLS from a hard-coded URL; (2) `version`, `version_code`, `pkg_url` must be present, `sha256` must be 64 hex digits and `size` within 1 B – 256 MB; (3) the package host must equal the manifest host; (4) the downloaded bytes must match the declared size and SHA-256, otherwise the update is aborted. The running binary is backed up as `Minima.exe.bak`, the new version must write a health probe or the updater rolls back, and the PowerShell logic is passed as an in-memory `EncodedCommand` (no script file is dropped to disk).
+
+**Honest limitation:** this is TLS + same-host + size + SHA-256 — there is **no Authenticode verification yet**, and the manifest itself is not signed. Authenticode verification against the SignPath Foundation certificate will be added to the updater once signing is available.
+
+</details>
 
 ## 第三方组件
 
