@@ -1,0 +1,1105 @@
+use std::os::windows::process::CommandExt;
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use sysinfo::{Disks, Networks, System};
+use windows_sys::Win32::System::Performance::{
+    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
+    PdhGetFormattedCounterValue, PdhOpenQueryW, PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W,
+    PDH_FMT_DOUBLE,
+};
+use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+
+use crate::events::{js_event, AppEvent};
+use crate::state::AppState;
+use crate::util::{now_ms, wide};
+
+/// 启动时探测 PDH 热区温度计数器是否真的能读到有效数据
+pub fn probe_thermal() -> bool {
+    let pdh = PdhCounters::new();
+    if !pdh.ok || pdh.thermal == 0 {
+        return false;
+    }
+    pdh.collect();
+    std::thread::sleep(Duration::from_millis(120));
+    pdh.collect();
+    pdh.thermal_c().is_some()
+}
+
+pub const PDH_MORE_DATA: u32 = 0x8000_07D2;
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricsSnapshot {
+    pub ts: u64,
+    pub cpu_usage: f32,
+    pub cpu_temp: Option<f32>,
+    pub cpu_freq_ghz: f32,
+    pub gpu_usage: f32,
+    pub gpu_temp: Option<f32>,
+    pub gpu_power_w: Option<f32>,
+    pub cpu_power_w: Option<f32>,
+    pub gpu_name: String,
+    pub mem_used_gb: f32,
+    pub mem_total_gb: f32,
+    pub mem_percent: f32,
+    pub disk_read_mbps: f32,
+    pub disk_write_mbps: f32,
+    pub net_down_kbps: f32,
+    pub net_up_kbps: f32,
+    pub net_loss_pct: Option<f32>,
+    pub net_ping_ms: Option<f32>,
+    pub ac_online: bool,
+    pub battery_percent: Option<f32>,
+    pub process_count: u32,
+    pub eco_count: u32,
+    pub fps: Option<f32>,
+    pub temp_c: Option<f32>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NvidiaData {
+    pub temp: Option<f32>,
+    pub power_w: Option<f32>,
+    pub util: Option<f32>,
+}
+
+struct PdhCounters {
+    query: isize,
+    gpu: isize,
+    thermal: isize,
+    disk_r: isize,
+    disk_w: isize,
+    ok: bool,
+}
+
+impl PdhCounters {
+    fn new() -> PdhCounters {
+        unsafe {
+            let mut query: isize = 0;
+            let rc = PdhOpenQueryW(std::ptr::null(), 0, &mut query);
+            if rc != 0 {
+                return PdhCounters { query: 0, gpu: 0, thermal: 0, disk_r: 0, disk_w: 0, ok: false };
+            }
+            let add = |path: &str| -> isize {
+                let mut h: isize = 0;
+                let w = wide(path);
+                if PdhAddEnglishCounterW(query, w.as_ptr(), 0, &mut h) == 0 {
+                    h
+                } else {
+                    0
+                }
+            };
+            // 优先用通配符只枚举 3D 引擎实例，减少 PDH 实例数组与字符串分配；失败时回退全量枚举
+            let mut gpu = add("\\GPU Engine(*engtype_3D)\\Utilization Percentage");
+            if gpu == 0 {
+                gpu = add("\\GPU Engine(*)\\Utilization Percentage");
+            }
+            let thermal = add("\\Thermal Zone Information(*)\\Temperature");
+            let disk_r = add("\\PhysicalDisk(_Total)\\Disk Read Bytes/sec");
+            let disk_w = add("\\PhysicalDisk(_Total)\\Disk Write Bytes/sec");
+            let _ = PdhCollectQueryData(query);
+            PdhCounters { query, gpu, thermal, disk_r, disk_w, ok: true }
+        }
+    }
+
+    fn collect(&self) {
+        if self.ok {
+            unsafe {
+                PdhCollectQueryData(self.query);
+            }
+        }
+    }
+
+    unsafe fn array_values(&self, counter: isize) -> Vec<(String, f64)> {
+        let mut out = Vec::new();
+        if counter == 0 {
+            return out;
+        }
+        let mut size: u32 = 0;
+        let mut count: u32 = 0;
+        let rc = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut size, &mut count, std::ptr::null_mut());
+        if rc != PDH_MORE_DATA && rc != 0 {
+            return out;
+        }
+        if size == 0 || count == 0 {
+            return out;
+        }
+        let mut buf = vec![0u64; (size as usize + 7) / 8 + 1];
+        let rc = PdhGetFormattedCounterArrayW(
+            counter,
+            PDH_FMT_DOUBLE,
+            &mut size,
+            &mut count,
+            buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W,
+        );
+        if rc != 0 {
+            return out;
+        }
+        let items = buf.as_ptr() as *const PDH_FMT_COUNTERVALUE_ITEM_W;
+        for i in 0..count as usize {
+            let item = &*items.add(i);
+            let status = item.FmtValue.CStatus;
+            if status == 0 || status == 1 {
+                let name = if item.szName.is_null() {
+                    String::new()
+                } else {
+                    let mut len = 0usize;
+                    while *item.szName.add(len) != 0 && len < 256 {
+                        len += 1;
+                    }
+                    String::from_utf16_lossy(std::slice::from_raw_parts(item.szName, len))
+                };
+                out.push((name, item.FmtValue.Anonymous.doubleValue));
+            }
+        }
+        out
+    }
+
+    unsafe fn single(&self, counter: isize) -> Option<f64> {
+        if counter == 0 {
+            return None;
+        }
+        let mut value: PDH_FMT_COUNTERVALUE = std::mem::zeroed();
+        let mut ty: u32 = 0;
+        if PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, &mut ty, &mut value) == 0 && (value.CStatus == 0 || value.CStatus == 1) {
+            Some(value.Anonymous.doubleValue)
+        } else {
+            None
+        }
+    }
+
+    fn gpu_usage(&self) -> f32 {
+        unsafe {
+            let vals = self.array_values(self.gpu);
+            let mut sum = 0.0f64;
+            for (name, v) in &vals {
+                // 仅统计 3D / Compute / Graphics 类引擎，避免 Copy/Video 引擎重复叠加
+                let lower = name.to_lowercase();
+                if lower.contains("engtype_3d") || lower.contains("engtype_compute") || lower.contains("engtype_graphics") || lower.contains("engtype_highpriority3d") {
+                    if *v > 0.0 && *v < 1000.0 {
+                        sum += *v;
+                    }
+                }
+            }
+            sum.clamp(0.0, 100.0) as f32
+        }
+    }
+
+    fn thermal_c(&self) -> Option<f32> {
+        unsafe {
+            let vals = self.array_values(self.thermal);
+            let mut best: Option<f32> = None;
+            for (_, kelvin) in vals {
+                if kelvin > 250.0 && kelvin < 450.0 {
+                    let c = (kelvin - 273.15) as f32;
+                    if c > 15.0 && c < 120.0 {
+                        best = Some(best.map_or(c, |b| b.max(c)));
+                    }
+                }
+            }
+            best
+        }
+    }
+
+    fn disk(&self) -> (f32, f32) {
+        unsafe {
+            let r = self.single(self.disk_r).unwrap_or(0.0) / 1_048_576.0;
+            let w = self.single(self.disk_w).unwrap_or(0.0) / 1_048_576.0;
+            (r.max(0.0) as f32, w.max(0.0) as f32)
+        }
+    }
+}
+
+impl Drop for PdhCounters {
+    fn drop(&mut self) {
+        if self.ok {
+            unsafe {
+                PdhCloseQuery(self.query);
+            }
+        }
+    }
+}
+
+fn power_status() -> (bool, Option<f32>) {
+    unsafe {
+        let mut s: SYSTEM_POWER_STATUS = std::mem::zeroed();
+        if GetSystemPowerStatus(&mut s) == 0 {
+            return (true, None);
+        }
+        let ac = s.ACLineStatus != 0;
+        let battery = if s.BatteryLifePercent == 255 { None } else { Some(s.BatteryLifePercent as f32) };
+        (ac, battery)
+    }
+}
+
+fn parse_smi(output: &str) -> Option<NvidiaData> {
+    let line = output.lines().find(|l| !l.trim().is_empty())?;
+    let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let num = |s: &str| s.parse::<f32>().ok().filter(|v| *v >= 0.0 && *v < 1000.0);
+    Some(NvidiaData { temp: num(parts[0]), power_w: num(parts[1]), util: num(parts[2]) })
+}
+
+#[link(name = "iphlpapi")]
+extern "system" {
+    fn IcmpCreateFile() -> isize;
+    fn IcmpCloseHandle(handle: isize) -> i32;
+    fn IcmpSendEcho(
+        handle: isize,
+        dest: u32,
+        request: *const u8,
+        request_size: u16,
+        request_options: *const core::ffi::c_void,
+        reply_buffer: *mut u8,
+        reply_size: u32,
+        timeout: u32,
+    ) -> u32;
+}
+
+fn default_gateway() -> Option<[u8; 4]> {
+    crate::network::default_gateway_v4()
+}
+
+fn net_quality_thread(state: Arc<AppState>) {
+    let handle = unsafe { IcmpCreateFile() };
+    if handle == 0 || handle == -1 {
+        return;
+    }
+    let gateway = default_gateway();
+    let mut target: [u8; 4] = [223, 5, 5, 5];
+    let mut switched = false;
+    let payload = [0u8; 32];
+    let mut history: VecDeque<bool> = VecDeque::with_capacity(24);
+    let mut rtts: VecDeque<f32> = VecDeque::with_capacity(24);
+    let mut probes: u32 = 0;
+    loop {
+        if state.shutting_down.load(Ordering::Relaxed) {
+            break;
+        }
+        if !state.settings_snapshot().modules.monitor {
+            if let Ok(mut l) = state.net_loss.lock() {
+                *l = None;
+            }
+            if let Ok(mut p) = state.net_ping_ms.lock() {
+                *p = None;
+            }
+            for _ in 0..5 {
+                if state.shutting_down.load(Ordering::Relaxed) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            continue;
+        }
+        let dest = u32::from_le_bytes(target);
+        let mut reply = [0u8; 160];
+        let ret = unsafe {
+            IcmpSendEcho(
+                handle,
+                dest,
+                payload.as_ptr(),
+                payload.len() as u16,
+                std::ptr::null(),
+                reply.as_mut_ptr(),
+                reply.len() as u32,
+                800,
+            )
+        };
+        let mut ok = false;
+        if ret > 0 {
+            let status = u32::from_ne_bytes([reply[4], reply[5], reply[6], reply[7]]);
+            let rtt = u32::from_ne_bytes([reply[8], reply[9], reply[10], reply[11]]) as f32;
+            if status == 0 {
+                ok = true;
+                rtts.push_back(rtt);
+            }
+        }
+        history.push_back(ok);
+        while history.len() > 20 {
+            history.pop_front();
+        }
+        while rtts.len() > 20 {
+            rtts.pop_front();
+        }
+        probes += 1;
+        // 如果公网 ICMP 连续不可达，则改用网关探测，避免误报 100% 丢包
+        if !switched && probes >= 4 && rtts.is_empty() {
+            if let Some(gw) = gateway {
+                if gw != target {
+                    target = gw;
+                    switched = true;
+                    history.clear();
+                    probes = 0;
+                }
+            }
+        }
+        let loss = if history.is_empty() {
+            0.0
+        } else {
+            history.iter().filter(|x| !**x).count() as f32 / history.len() as f32 * 100.0
+        };
+        let avg = if rtts.is_empty() {
+            None
+        } else {
+            Some(rtts.iter().sum::<f32>() / rtts.len() as f32)
+        };
+        if let Ok(mut l) = state.net_loss.lock() {
+            *l = Some((loss * 10.0).round() / 10.0);
+        }
+        if let Ok(mut p) = state.net_ping_ms.lock() {
+            *p = avg.map(|v| (v * 10.0).round() / 10.0);
+        }
+        for _ in 0..9 {
+            if state.shutting_down.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    unsafe {
+        IcmpCloseHandle(handle);
+    }
+}
+
+fn estimate_cpu_tdp(name: &str, laptop: bool) -> f32 {
+    let n = name.to_lowercase();
+    // 取型号末尾后缀判断功耗档，避免把 "Core Ultra" 中的 u 误判成低压 U 系列
+    let tail = n.split_whitespace().last().unwrap_or("");
+    let suffix = |s: &str| tail.ends_with(s);
+    if suffix("hx") {
+        return 55.0;
+    }
+    if suffix("hs") {
+        return 45.0;
+    }
+    if laptop {
+        if suffix("u") || suffix("g7") || suffix("y") || suffix("t") {
+            18.0
+        } else if suffix("p") {
+            28.0
+        } else if suffix("h") || suffix("hk") {
+            45.0
+        } else if n.contains(" ryzen 3") || n.contains(" ryzen 5") || n.contains("i5") {
+            28.0
+        } else {
+            45.0
+        }
+    } else if n.contains("x3d") || n.contains("i9") || n.contains("ryzen 9") {
+        105.0
+    } else if n.contains("i7") || n.contains("ryzen 7") {
+        65.0
+    } else {
+        65.0
+    }
+}
+
+/// 内置的 PresentMon 2.6.1 命令行程序（MIT 协议），随主程序一起分发
+static PRESENTMON_EXE: &[u8] = include_bytes!("../assets/PresentMon.exe");
+
+/// 确保内置 PresentMon 已释放到本地工具目录；释放失败时回退到外部已有副本
+fn ensure_presentmon() -> Option<PathBuf> {
+    let dir = crate::util::app_data_dir().join("tools");
+    let path = dir.join("PresentMon.exe");
+    let up_to_date = std::fs::metadata(&path)
+        .map(|m| m.len() == PRESENTMON_EXE.len() as u64)
+        .unwrap_or(false);
+    if up_to_date {
+        return Some(path);
+    }
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let tmp = dir.join("PresentMon.tmp");
+        if std::fs::write(&tmp, PRESENTMON_EXE).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+            return Some(path);
+        }
+        let _ = std::fs::remove_file(&tmp);
+    }
+    find_presentmon()
+}
+
+fn find_presentmon() -> Option<PathBuf> {
+    let mut cands = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            cands.push(dir.join("PresentMon.exe"));
+            cands.push(dir.join("tools").join("PresentMon.exe"));
+        }
+    }
+    let data = crate::util::app_data_dir();
+    cands.push(data.join("tools").join("PresentMon.exe"));
+    if let Ok(path) = std::env::var("PATH") {
+        for dir in path.split(';') {
+            if dir.trim().is_empty() {
+                continue;
+            }
+            cands.push(std::path::Path::new(dir).join("PresentMon.exe"));
+        }
+    }
+    cands.into_iter().find(|p| p.is_file())
+}
+
+/// 每个进程最近的帧间隔样本（到达时间, msBetweenPresents）
+type FrameMap = Arc<Mutex<HashMap<u32, VecDeque<(Instant, f32)>>>>;
+
+fn split_csv(line: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let bytes = line.as_bytes();
+    let mut start = 0usize;
+    let mut in_quotes = false;
+    for (i, b) in bytes.iter().enumerate() {
+        match b {
+            b'"' => in_quotes = !in_quotes,
+            b',' if !in_quotes => {
+                out.push(line[start..i].trim_matches('"'));
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(line[start..].trim_matches('"'));
+    out
+}
+
+fn read_presentmon<R: std::io::Read>(reader: R, frames: FrameMap) {
+    let mut br = BufReader::new(reader);
+    let mut line = String::new();
+    let mut cols: Option<(usize, usize)> = None;
+    loop {
+        line.clear();
+        match br.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let l = line.trim();
+        if l.is_empty() {
+            continue;
+        }
+        if cols.is_none() {
+            let cells = split_csv(l);
+            let pid_idx = cells.iter().position(|c| c.eq_ignore_ascii_case("ProcessID"));
+            let ms_idx = cells.iter().position(|c| c.eq_ignore_ascii_case("MsBetweenPresents"));
+            if let (Some(p), Some(m)) = (pid_idx, ms_idx) {
+                cols = Some((p, m));
+            }
+            continue;
+        }
+        let Some((pi, mi)) = cols else { continue };
+        let cells = split_csv(l);
+        let Some(pid) = cells.get(pi).and_then(|s| s.parse::<u32>().ok()) else { continue };
+        let Some(ms) = cells.get(mi).and_then(|s| s.parse::<f32>().ok()) else { continue };
+        if !(0.05..=2000.0).contains(&ms) {
+            continue;
+        }
+        if let Ok(mut map) = frames.lock() {
+            let q = map.entry(pid).or_default();
+            q.push_back((Instant::now(), ms));
+            while q.len() > 240 {
+                q.pop_front();
+            }
+        }
+    }
+}
+
+fn spawn_presentmon(pm: &PathBuf, pid: u32, frames: FrameMap) -> Option<Child> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let args = vec![
+        "--output_stdout".to_string(),
+        "--no_console_stats".to_string(),
+        "--v1_metrics".to_string(),
+        "--session_name".to_string(),
+        "MinimaFps".to_string(),
+        "--stop_existing_session".to_string(),
+        "--process_id".to_string(),
+        pid.to_string(),
+    ];
+    let mut child = Command::new(pm)
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    std::thread::Builder::new()
+        .name("minima-fps-reader".into())
+        .spawn(move || read_presentmon(stdout, frames))
+        .ok()?;
+    Some(child)
+}
+
+fn compute_fps(frames: &FrameMap, pid: u32) -> Option<f32> {
+    let map = frames.lock().ok()?;
+    let q = map.get(&pid)?;
+    // PresentMon 输出存在约 1 秒的批次刷新间隔，超过 3.5 秒无新帧才判定为停止呈现
+    if q.back()?.0.elapsed() > Duration::from_millis(3500) {
+        return None;
+    }
+    let take = q.len().min(90);
+    let mut sum = 0.0f32;
+    for (_, ms) in q.iter().skip(q.len() - take) {
+        sum += *ms;
+    }
+    let avg = sum / take as f32;
+    if avg <= 0.0 {
+        None
+    } else {
+        Some((1000.0 / avg).clamp(1.0, 1000.0))
+    }
+}
+
+/// 基于 PresentMon 帧时间判断是否发生卡顿：最近 1 秒内出现明显超过近 2 秒中位数 2 倍的帧
+fn detect_stutter(frames: &FrameMap, pid: u32) -> bool {
+    let Ok(map) = frames.lock() else { return false };
+    let Some(q) = map.get(&pid) else { return false };
+    if q.len() < 12 {
+        return false;
+    }
+    let mut all: Vec<f32> = q.iter().map(|(_, ms)| *ms).collect();
+    let recent: Vec<f32> = q
+        .iter()
+        .filter(|(t, _)| t.elapsed() <= Duration::from_millis(1200))
+        .map(|(_, ms)| *ms)
+        .collect();
+    if recent.len() < 3 {
+        return false;
+    }
+    all.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let median = all[all.len() / 2];
+    let threshold = (median * 2.0).max(median + 8.0);
+    recent.iter().filter(|ms| **ms > threshold).count() >= 2
+}
+
+fn fps_thread(state: Arc<AppState>) {
+    let Some(pm) = ensure_presentmon() else { return };
+    let frames: FrameMap = Arc::new(Mutex::new(HashMap::new()));
+    let mut capture: Option<Child> = None;
+    let mut active_pid: u32 = 0;
+    let mut pending_pid: u32 = 0;
+    let mut pending_since = Instant::now();
+    loop {
+        if state.shutting_down.load(Ordering::Relaxed) {
+            break;
+        }
+        if !state.settings_snapshot().modules.monitor {
+            if let Some(mut child) = capture.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            active_pid = 0;
+            pending_pid = 0;
+            if let Ok(mut g) = state.fps.lock() {
+                *g = None;
+            }
+            for _ in 0..5 {
+                if state.shutting_down.load(Ordering::Relaxed) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            continue;
+        }
+        let own = std::process::id();
+        let fg = state.foreground.lock().map(|f| f.clone()).unwrap_or_default();
+        let game_pid = {
+            let s = state.scene.lock().unwrap_or_else(|e| e.into_inner());
+            if s.game_mode { s.game.pid } else { 0 }
+        };
+        // 仅当前台进程命中游戏规则或游戏模式激活时启动 FPS 采集，普通应用切换不重建 ETW 会话
+        let fg_is_game = if fg.pid != 0 && fg.pid != own {
+            let rules = state.rules.read().unwrap_or_else(|e| e.into_inner());
+            crate::game::match_game_exe(&rules, &fg.exe, &fg.name, &fg.title, true).is_some()
+        } else {
+            false
+        };
+        let target = if game_pid != 0 && game_pid != own && crate::game::process_alive(game_pid) {
+            game_pid
+        } else if fg_is_game {
+            fg.pid
+        } else {
+            0
+        };
+        // 进程切换去抖：目标稳定 2.5 秒后才重建 PresentMon，停止采集去抖 1.5 秒
+        if target != active_pid {
+            if pending_pid != target {
+                pending_pid = target;
+                pending_since = Instant::now();
+            }
+            let delay = if target == 0 { Duration::from_millis(1500) } else { Duration::from_millis(2500) };
+            if pending_since.elapsed() >= delay {
+                if let Some(mut child) = capture.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                if let Ok(mut map) = frames.lock() {
+                    map.clear();
+                }
+                if let Ok(mut g) = state.fps.lock() {
+                    *g = None;
+                }
+                active_pid = 0;
+                if target != 0 {
+                    active_pid = target;
+                    capture = spawn_presentmon(&pm, target, frames.clone());
+                    if capture.is_none() {
+                        // 启动失败时退避，避免高频重试
+                        std::thread::sleep(Duration::from_secs(2));
+                    }
+                }
+                pending_pid = 0;
+            }
+        } else {
+            pending_pid = 0;
+        }
+        if active_pid != 0 && target == active_pid {
+            let fps = compute_fps(&frames, active_pid);
+            if let Ok(mut g) = state.fps.lock() {
+                *g = fps;
+            }
+            if fps.is_some() && detect_stutter(&frames, active_pid) {
+                state.stutter_ts.store(now_ms(), Ordering::Relaxed);
+            }
+            let exited = match capture.as_mut() {
+                Some(child) => matches!(child.try_wait(), Ok(Some(_))),
+                None => true,
+            };
+            if exited {
+                capture = None;
+                active_pid = 0;
+                pending_pid = 0;
+            }
+        }
+        for _ in 0..5 {
+            if state.shutting_down.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    if let Some(mut child) = capture.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    if let Ok(mut g) = state.fps.lock() {
+        *g = None;
+    }
+}
+
+#[repr(C)]
+struct NvmlUtilization {
+    gpu: u32,
+    memory: u32,
+}
+
+/// 通过 NVML 动态库直接读取 NVIDIA 传感器，避免每 5 秒拉起一次 nvidia-smi 子进程
+struct NvmlApi {
+    lib: HMODULE,
+    shutdown_fn: unsafe extern "system" fn() -> i32,
+    get_count: unsafe extern "system" fn(*mut u32) -> i32,
+    get_handle: unsafe extern "system" fn(u32, *mut *mut core::ffi::c_void) -> i32,
+    get_temp: unsafe extern "system" fn(*mut core::ffi::c_void, u32, *mut u32) -> i32,
+    get_power: unsafe extern "system" fn(*mut core::ffi::c_void, *mut u32) -> i32,
+    get_util: unsafe extern "system" fn(*mut core::ffi::c_void, *mut NvmlUtilization) -> i32,
+}
+
+impl NvmlApi {
+    unsafe fn load() -> Option<NvmlApi> {
+        let mut cands = vec![crate::util::system32_exe("nvml.dll")];
+        for env in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+            if let Some(pf) = std::env::var_os(env) {
+                cands.push(PathBuf::from(pf).join("NVIDIA Corporation").join("NVSMI").join("nvml.dll"));
+            }
+        }
+        for path in cands {
+            if !path.is_file() {
+                continue;
+            }
+            let w = wide(&path.to_string_lossy());
+            let lib = LoadLibraryW(w.as_ptr());
+            if lib.is_null() {
+                continue;
+            }
+            macro_rules! sym {
+                ($name:literal) => {{
+                    let p = GetProcAddress(lib, concat!($name, "\0").as_ptr());
+                    match p {
+                        Some(f) => std::mem::transmute_copy::<_, _>(&f),
+                        None => {
+                            FreeLibrary(lib);
+                            continue;
+                        }
+                    }
+                }};
+            }
+            let init: unsafe extern "system" fn() -> i32 = sym!("nvmlInit_v2");
+            let shutdown: unsafe extern "system" fn() -> i32 = sym!("nvmlShutdown");
+            let get_count: unsafe extern "system" fn(*mut u32) -> i32 = sym!("nvmlDeviceGetCount_v2");
+            let get_handle: unsafe extern "system" fn(u32, *mut *mut core::ffi::c_void) -> i32 = sym!("nvmlDeviceGetHandleByIndex_v2");
+            let get_temp: unsafe extern "system" fn(*mut core::ffi::c_void, u32, *mut u32) -> i32 = sym!("nvmlDeviceGetTemperature");
+            let get_power: unsafe extern "system" fn(*mut core::ffi::c_void, *mut u32) -> i32 = sym!("nvmlDeviceGetPowerUsage");
+            let get_util: unsafe extern "system" fn(*mut core::ffi::c_void, *mut NvmlUtilization) -> i32 = sym!("nvmlDeviceGetUtilizationRates");
+            if init() != 0 {
+                FreeLibrary(lib);
+                continue;
+            }
+            return Some(NvmlApi { lib, shutdown_fn: shutdown, get_count, get_handle, get_temp, get_power, get_util });
+        }
+        None
+    }
+
+    fn poll(&self) -> Option<NvidiaData> {
+        unsafe {
+            let mut count: u32 = 0;
+            if (self.get_count)(&mut count) != 0 || count == 0 {
+                return None;
+            }
+            let mut dev: *mut core::ffi::c_void = std::ptr::null_mut();
+            if (self.get_handle)(0, &mut dev) != 0 || dev.is_null() {
+                return None;
+            }
+            let mut temp: u32 = 0;
+            let temp_ok = (self.get_temp)(dev, 0, &mut temp) == 0;
+            let mut power: u32 = 0;
+            let power_ok = (self.get_power)(dev, &mut power) == 0;
+            let mut util = NvmlUtilization { gpu: 0, memory: 0 };
+            let util_ok = (self.get_util)(dev, &mut util) == 0;
+            if !temp_ok && !power_ok && !util_ok {
+                return None;
+            }
+            Some(NvidiaData {
+                temp: if temp_ok { Some(temp as f32) } else { None },
+                power_w: if power_ok { Some(power as f32 / 1000.0) } else { None },
+                util: if util_ok { Some((util.gpu as f32).clamp(0.0, 100.0)) } else { None },
+            })
+        }
+    }
+
+    fn shutdown(&self) {
+        unsafe {
+            let _ = (self.shutdown_fn)();
+        }
+    }
+}
+
+impl Drop for NvmlApi {
+    fn drop(&mut self) {
+        self.shutdown();
+        unsafe {
+            FreeLibrary(self.lib);
+        }
+    }
+}
+
+fn nvidia_thread(state: Arc<AppState>) {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let nvml = unsafe { NvmlApi::load() };
+    let smi = crate::util::system32_exe("nvidia-smi.exe");
+    loop {
+        if state.shutting_down.load(Ordering::Relaxed) {
+            break;
+        }
+        if state.settings_snapshot().modules.monitor {
+            let mut data = nvml.as_ref().and_then(|api| api.poll());
+            if data.is_none() && smi.is_file() {
+                if let Ok(out) = Command::new(&smi)
+                    .args(["--query-gpu=temperature.gpu,power.draw,utilization.gpu", "--format=csv,noheader,nounits"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+                {
+                    if out.status.success() {
+                        data = parse_smi(&String::from_utf8_lossy(&out.stdout));
+                    }
+                }
+            }
+            if let Some(d) = data {
+                if let Ok(mut guard) = state.nvidia.lock() {
+                    *guard = d;
+                }
+            }
+        }
+        // 分段休眠（5 秒间隔，优先 NVML 直接读取，无 NVML 时才回退绝对路径 nvidia-smi）；退出时能及时响应
+        for _ in 0..50 {
+            if state.shutting_down.load(Ordering::Relaxed) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+pub fn start_metrics_thread<F: Fn(AppEvent) + Send + Sync + 'static>(state: Arc<AppState>, send: Arc<F>) {
+    // NVIDIA 传感器独立线程（3 秒一次），不阻塞主采样
+    if state.caps.supports_nvidia_smi {
+        let nv_state = state.clone();
+        std::thread::Builder::new()
+            .name("minima-nvml".into())
+            .spawn(move || nvidia_thread(nv_state))
+            .ok();
+    }
+    // FPS 采集：使用内置 PresentMon 读取游戏/前台进程的实际呈现帧率
+    {
+        let fps_state = state.clone();
+        std::thread::Builder::new()
+            .name("minima-fps".into())
+            .spawn(move || fps_thread(fps_state))
+            .ok();
+    }
+    // 网络质量：ICMP 探测丢包率与延迟
+    {
+        let net_state = state.clone();
+        std::thread::Builder::new()
+            .name("minima-netq".into())
+            .spawn(move || net_quality_thread(net_state))
+            .ok();
+    }
+
+    std::thread::Builder::new()
+        .name("minima-metrics".into())
+        .spawn(move || {
+            let mut sys = match System::new() {
+                Ok(s) => s,
+                Err(_) => return,
+            };
+            sys.refresh_cpu_usage();
+            sys.refresh_memory();
+            let mut networks = Networks::new_with_refreshed_list().ok();
+            let mut disks = Disks::new_with_refreshed_list().ok();
+            let pdh = PdhCounters::new();
+            let mut last_net_rx: u64 = 0;
+            let mut last_net_tx: u64 = 0;
+            let mut last_net_at = Instant::now();
+            let mut first = true;
+            let cpu_tdp = estimate_cpu_tdp(&state.caps.cpu_name, state.caps.is_laptop);
+            let gpu_name = state
+                .caps
+                .gpu_names
+                .iter()
+                .find(|n| n.to_lowercase().contains("nvidia") || n.to_lowercase().contains("geforce") || n.to_lowercase().contains("radeon") || n.to_lowercase().contains("arc"))
+                .cloned()
+                .unwrap_or_else(|| state.caps.gpu_names.first().cloned().unwrap_or_else(|| "GPU".into()));
+
+            loop {
+                if state.shutting_down.load(Ordering::Relaxed) {
+                    break;
+                }
+                // 关闭性能监控模块后停止全部采样与推送，避免后台仍占用资源
+                if !state.settings_snapshot().modules.monitor {
+                    for _ in 0..5 {
+                        if state.shutting_down.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    continue;
+                }
+                let tick_start = Instant::now();
+                pdh.collect();
+                sys.refresh_cpu_usage();
+                sys.refresh_memory();
+                if let Some(ref mut n) = networks {
+                    n.refresh(true);
+                }
+                if let Some(ref mut d) = disks {
+                    d.refresh(true);
+                }
+                // 让 PDH 速率计数器获得足够采样间隔
+                std::thread::sleep(Duration::from_millis(180));
+                pdh.collect();
+
+                let cpu = sys.global_cpu_usage().clamp(0.0, 100.0);
+                let cpu_freq = sys.cpus().first().map(|c| c.frequency() as f32 / 1000.0).unwrap_or(0.0);
+                let total = sys.total_memory() as f32 / 1_073_741_824.0;
+                let used = sys.used_memory() as f32 / 1_073_741_824.0;
+                let mem_pct = if total > 0.0 { used / total * 100.0 } else { 0.0 };
+                let (disk_r, disk_w) = pdh.disk();
+
+                let mut rx_total: u64 = 0;
+                let mut tx_total: u64 = 0;
+                if let Some(ref n) = networks {
+                    for (name, data) in n.iter() {
+                        let lower = name.to_string_lossy().to_lowercase();
+                        if lower.contains("loopback") || lower.contains("isatap") || lower.contains("teredo") || lower.contains("pseudo") {
+                            continue;
+                        }
+                        rx_total = rx_total.saturating_add(data.total_received());
+                        tx_total = tx_total.saturating_add(data.total_transmitted());
+                    }
+                }
+                let elapsed = last_net_at.elapsed().as_secs_f32().max(0.1);
+                let (down_kbps, up_kbps) = if first || rx_total < last_net_rx || tx_total < last_net_tx {
+                    (0.0, 0.0)
+                } else {
+                    (
+                        (rx_total - last_net_rx) as f32 / 1024.0 / elapsed,
+                        (tx_total - last_net_tx) as f32 / 1024.0 / elapsed,
+                    )
+                };
+                last_net_rx = rx_total;
+                last_net_tx = tx_total;
+                last_net_at = Instant::now();
+                first = false;
+
+                let (ac, battery) = power_status();
+                let nv = state.nvidia.lock().map(|g| g.clone()).unwrap_or_default();
+                let thermal = pdh.thermal_c();
+                let gpu_pdh = pdh.gpu_usage();
+                let gpu_usage = if gpu_pdh > 0.5 { gpu_pdh } else { nv.util.unwrap_or(0.0) };
+                // 热区温度只作为 CPU / 热区最高温度，不再冒充 GPU 温度；无 NVIDIA 时 GPU 温度显示不可用
+                let gpu_temp = nv.temp;
+                let cpu_temp = thermal;
+                let temp_c = match (cpu_temp, gpu_temp) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                };
+
+                // 进程统计来自缓存，不在此线程做全量进程扫描
+                let (proc_count, eco_count) = state.process_counts();
+                let mut snap = state.metrics.lock().unwrap_or_else(|e| e.into_inner());
+                // 保留顶层 GPU 名称
+                if snap.gpu_name.is_empty() {
+                    snap.gpu_name = gpu_name.clone();
+                }
+                snap.ts = now_ms();
+                snap.cpu_usage = (cpu * 10.0).round() / 10.0;
+                snap.cpu_temp = cpu_temp;
+                snap.cpu_freq_ghz = (cpu_freq * 100.0).round() / 100.0;
+                snap.gpu_usage = (gpu_usage * 10.0).round() / 10.0;
+                snap.gpu_temp = gpu_temp;
+                snap.gpu_power_w = nv.power_w;
+                let cpu_power = 6.0 + (cpu_tdp - 6.0) * (cpu / 100.0).powf(1.15);
+                snap.cpu_power_w = Some(((cpu_power * 10.0).round() / 10.0).max(3.0));
+                snap.mem_used_gb = (used * 10.0).round() / 10.0;
+                snap.mem_total_gb = (total * 10.0).round() / 10.0;
+                snap.mem_percent = (mem_pct * 10.0).round() / 10.0;
+                snap.disk_read_mbps = (disk_r * 10.0).round() / 10.0;
+                snap.disk_write_mbps = (disk_w * 10.0).round() / 10.0;
+                snap.net_down_kbps = (down_kbps * 10.0).round() / 10.0;
+                snap.net_up_kbps = (up_kbps * 10.0).round() / 10.0;
+                snap.net_loss_pct = state.net_loss.lock().ok().and_then(|g| *g);
+                snap.net_ping_ms = state.net_ping_ms.lock().ok().and_then(|g| *g);
+                snap.ac_online = ac;
+                snap.battery_percent = battery;
+                snap.process_count = proc_count;
+                snap.eco_count = eco_count;
+                snap.temp_c = temp_c;
+                snap.fps = state.fps.lock().ok().and_then(|g| *g);
+                let snapshot = snap.clone();
+                drop(snap);
+                if let Ok(mut hist) = state.metrics_history.lock() {
+                    hist.push(snapshot.clone());
+                    if hist.len() > 90 {
+                        let drop_n = hist.len() - 90;
+                        hist.drain(0..drop_n);
+                    }
+                }
+
+                state.overlay.update(&snapshot, &state.settings_snapshot().overlay);
+                let payload = serde_json::to_value(&snapshot).unwrap_or(serde_json::Value::Null);
+                send(AppEvent::Eval(js_event("metrics", &payload)));
+
+                // 游戏会话采样在 Worker 中串行处理，避免与场景切换竞争
+                if state.scene.lock().map(|s| s.game_mode).unwrap_or(false) {
+                    send(AppEvent::Action("game.sample".into()));
+                }
+
+                let elapsed_ms = tick_start.elapsed().as_millis() as u64;
+                let sleep_ms = 1000u64.saturating_sub(elapsed_ms).max(120);
+                // 分段睡眠，保证退出及时
+                let mut slept = 0u64;
+                while slept < sleep_ms {
+                    if state.shutting_down.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                    slept += 100;
+                }
+            }
+        })
+        .ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_nvidia_smi_output() {
+        let d = parse_smi("55, 120.5, 30\n").expect("valid smi output");
+        assert_eq!(d.temp, Some(55.0));
+        assert_eq!(d.power_w, Some(120.5));
+        assert_eq!(d.util, Some(30.0));
+        assert!(parse_smi("N/A, [Not Supported], 0").is_some());
+        assert!(parse_smi("").is_none());
+    }
+
+    #[test]
+    fn cpu_tdp_heuristic() {
+        assert_eq!(estimate_cpu_tdp("Intel(R) Core(TM) Ultra 7 155H", true), 45.0);
+        assert_eq!(estimate_cpu_tdp("Intel(R) Core(TM) i5-1235U", true), 18.0);
+        assert_eq!(estimate_cpu_tdp("AMD Ryzen 7 7840HS", true), 45.0);
+        assert_eq!(estimate_cpu_tdp("Intel(R) Core(TM) i9-13900K", false), 105.0);
+        assert_eq!(estimate_cpu_tdp("AMD Ryzen 7 7800X3D", false), 105.0);
+    }
+
+    #[test]
+    fn stutter_detection_uses_frame_times() {
+        let frames: FrameMap = Arc::new(Mutex::new(HashMap::new()));
+        {
+            let mut m = frames.lock().unwrap();
+            let q = m.entry(42).or_default();
+            let now = Instant::now();
+            for i in 0..30 {
+                q.push_back((now - Duration::from_millis((30 - i) * 16), 16.7));
+            }
+            for _ in 0..3 {
+                q.push_back((now, 60.0));
+            }
+        }
+        assert!(detect_stutter(&frames, 42));
+        {
+            let mut m = frames.lock().unwrap();
+            let q = m.get_mut(&42).unwrap();
+            q.clear();
+            let now = Instant::now();
+            for i in 0..30 {
+                q.push_back((now - Duration::from_millis((30 - i) * 16), 16.7));
+            }
+        }
+        assert!(!detect_stutter(&frames, 42));
+        assert!(!detect_stutter(&frames, 999));
+    }
+
+    #[test]
+    #[ignore]
+    fn probe_gpu_engine_counter_instances() {
+        let pdh = PdhCounters::new();
+        pdh.collect();
+        std::thread::sleep(Duration::from_millis(150));
+        pdh.collect();
+        let vals = unsafe { pdh.array_values(pdh.gpu) };
+        println!("gpu_counter={} instances={} usage={}", pdh.gpu, vals.len(), pdh.gpu_usage());
+        for (n, v) in vals.iter().take(5) {
+            println!("  {n} => {v}");
+        }
+    }
+
+    #[test]
+    fn thermal_probe_and_pdh_do_not_panic() {
+        let _ = probe_thermal();
+        let pdh = PdhCounters::new();
+        pdh.collect();
+        let _ = pdh.thermal_c();
+    }
+}

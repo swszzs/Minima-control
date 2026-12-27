@@ -1,0 +1,53 @@
+{
+  "version": 3,
+  "updated": "2026-12-26",
+  "note": "关键服务白名单在后端强制生效；驱动白名单使用前缀匹配。修改后点击「重新加载规则」生效。",
+  "whitelist": [
+    "windefend", "securityhealthservice", "wscsvc", "mpssvc", "bfe", "dhcp", "dnscache", "nsi",
+    "rpcss", "dcomlaunch", "eventlog", "schedule", "sppsvc", "cryptsvc", "trustedinstaller",
+    "winmgmt", "wlansvc", "dot3svc", "netman", "netprofm", "nlasvc", "audiosrv",
+    "audioendpointbuilder", "plugplay", "power", "samss", "lanmanworkstation", "lanmanserver",
+    "gpsvc", "appinfo", "systemeventsbroker", "brokerinfrastructure", "coremessaging",
+    "staterepository", "tokenbroker", "tiledatamodelsvc", "themes", "profSvc", "userManager",
+    "storsvc", "storport", "vss", "swprv", "wuauserv", "bits", "spooler",
+    "seclogon", "applockerfltr", "keyiso", "lsm", "msiscsi", "sensrsvc"
+  ],
+  "known": {
+    "diagtrack": { "desc": "连接用户体验和遥测（遥测上传）", "risk": "safe" },
+    "dmwappushservice": { "desc": "WAP 推送消息路由（遥测相关）", "risk": "safe" },
+    "retaildemo": { "desc": "零售演示模式", "risk": "safe" },
+    "mapsbroker": { "desc": "下载的地图管理器", "risk": "safe" },
+    "fax": { "desc": "传真服务", "risk": "safe" },
+    "remoteregistry": { "desc": "远程注册表访问", "risk": "safe" },
+    "wersvc": { "desc": "Windows 错误报告", "risk": "caution" },
+    "sysmain": { "desc": "SysMain（Superfetch）内存预读", "risk": "caution" },
+    "wsearch": { "desc": "Windows Search 索引", "risk": "caution" },
+    "xblauthmanager": { "desc": "Xbox Live 身份验证", "risk": "caution" },
+    "xblgamesave": { "desc": "Xbox Live 游戏保存", "risk": "caution" },
+    "xboxgipSvc": { "desc": "Xbox 配件管理", "risk": "caution" },
+    "xboxnetapisvc": { "desc": "Xbox Live 网络服务", "risk": "caution" },
+    "spooler": { "desc": "打印后台处理程序", "risk": "caution" },
+    "printnotify": { "desc": "打印机扩展通知", "risk": "safe" },
+    "tabletinputservice": { "desc": "触摸键盘与手写面板", "risk": "caution" },
+    "pcasvc": { "desc": "程序兼容性助手", "risk": "caution" },
+    "dps": { "desc": "诊断策略服务", "risk": "caution" },
+    "trkwks": { "desc": "分布式链接跟踪客户端", "risk": "caution" },
+    "ssh-agent": { "desc": "OpenSSH 身份验证代理", "risk": "caution" },
+    "icssvc": { "desc": "Windows 移动热点服务", "risk": "caution" },
+    "sharedaccess": { "desc": "Internet 连接共享", "risk": "caution" },
+    "wmpnetworksvc": { "desc": "Windows Media Player 网络共享", "risk": "safe" },
+    "remoteaccess": { "desc": "路由和远程访问", "risk": "caution" },
+    "snmptrap": { "desc": "SNMP 陷阱", "risk": "safe" },
+    "wisvc": { "desc": "Windows 预览体验计划", "risk": "safe" },
+    "dosvc": { "desc": "传递优化（P2P 更新分发）", "risk": "caution" }
+  },
+  "driverWhitelistPrefixes": [
+    "disk", "stor", "iaStor", "nvme", "amd", "amdi", "nv", "nvidia", "intel", "net", "wlan",
+    "wifi", "usb", "hid", "kbd", "mou", "acpi", "pci", "volume", "mountmgr", "partmgr",
+    "fileinfo", "fltmgr", "ntfs", "refs", "dxgkrnl", "monitor", "display", "basicdisplay",
+    "basicrender", "vmbus", "hyper", "tpm", "mssecflt", "wdf", "wudf", "bindflt", "cldflt",
+    "spaceport", "ahcache", "cng", "msisadrv", "pciide", "atapi", "cdrom", "crashdmp",
+    "fvevol", "rdyboost", "secdrv", "tdx", "volmgr", "volsnap", "iorate", "mup", "npfs",
+    "msfs", "null", "tsi", "usbccgp", "usbhub", "usbport", "winusb", "xinput", "xusb"
+  ]
+}

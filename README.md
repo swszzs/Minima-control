@@ -1,0 +1,277 @@
+<div align="center">
+
+# Minima 控制台
+
+**Windows 11 性能与系统优化工具 · Rust + WebView2 原生窗口 · 每一次改动都可还原**
+
+[![Version](https://img.shields.io/badge/version-0.1.11-3fb950?style=flat-square)](https://github.com/swszzs/Minima-control)
+[![Platform](https://img.shields.io/badge/platform-Windows%2011%20x64-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/swszzs/Minima-control)
+[![Rust](https://img.shields.io/badge/Rust-2021-000000?style=flat-square&logo=rust&logoColor=white)](https://github.com/swszzs/Minima-control)
+[![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://github.com/swszzs/Minima-control)
+[![Vite](https://img.shields.io/badge/Vite-6-646CFF?style=flat-square&logo=vite&logoColor=white)](https://github.com/swszzs/Minima-control)
+
+[**🖥 界面预览**](https://mnm.swszz.cn/index.html) · [功能特性](#功能特性) · [快速开始](#快速开始) · [打包发布](#打包与发布) · [常见问题](#常见问题)
+
+</div>
+
+> 把「看性能」「清垃圾」「关后台」「调显卡」「改网络」这些散落在任务管理器、注册表、组策略和各家驱动面板里的操作，收拢到一个原生窗口里 —— 并且对每一次系统写入都留下备份与还原记录。
+
+---
+
+## 目录
+
+- [界面预览](#界面预览)
+- [项目简介](#项目简介)
+- [功能特性](#功能特性)
+- [技术栈](#技术栈)
+- [仓库结构](#仓库结构)
+- [环境要求](#环境要求)
+- [快速开始](#快速开始)
+- [打包与发布](#打包与发布)
+- [数据与配置](#数据与配置)
+- [自动更新](#自动更新)
+- [安全设计](#安全设计)
+- [第三方组件](#第三方组件)
+- [常见问题](#常见问题)
+- [版本信息](#版本信息)
+- [免责声明](#免责声明)
+
+## 界面预览
+
+**线上预览地址：<https://mnm.swszz.cn/index.html>**
+
+预览页是 `ui/web` 的构建产物，只渲染界面与交互，读不到真实硬件数据；完整体验需要运行客户端 `Minima.exe`。
+
+## 项目简介
+
+Minima 是一个面向 Windows 11 的本地系统调优控制台，纯本地运行、不联网上报数据（除更新检查外无任何出站请求）。
+
+三个设计原则贯穿整个实现：
+
+| 原则 | 落地方式 |
+| :--- | :--- |
+| **能还原** | 注册表、服务、电源方案、启动项的每次修改都写入 `changes` 表，保留 `before` / `after`，可逐项或一键恢复 |
+| **不越界** | 内置页面启用严格 CSP、导航白名单与 IPC 来源校验；调用系统程序统一走 `System32` 绝对路径，不生成临时提权脚本 |
+| **不打扰** | 托盘常驻、单实例唤醒；游戏模式自动切换策略，退出时按**原优先级**还原每个进程 |
+
+## 功能特性
+
+### 指挥中心
+
+| 页面 | 能力 |
+| :--- | :--- |
+| 🏠 **总览** | 系统健康评分（启动项 / 服务 / 隐私 / 性能四维加权）、实时 CPU·GPU·内存·磁盘·网络曲线、场景状态与待还原提醒 |
+| 📈 **性能监控** | 秒级指标采集、进程级 CPU / 内存排行、FPS 与温度（接 PresentMon）、桌面悬浮窗（位置 / 指标 / 透明度可配，多屏不同缩放比自适应） |
+| 🎮 **游戏模式** | 一键切换：后台进程切 EcoQoS 效率模式、电源方案切高性能、暂停自动维护、静音通知、前台进程提权；自动识别游戏进程，退出时按原优先级还原 |
+
+### 系统调校
+
+| 页面 | 能力 |
+| :--- | :--- |
+| 🚀 **启动项与服务** | 枚举启动项、自启动服务与驱动，标注风险等级，可切换启停 |
+| 🧹 **系统清理** | 按类别统计并清理临时文件、更新缓存、崩溃转储等；对目录联接（Junction）做越界保护，删除失败如实上报 |
+| 📦 **瘦身与隐私** | 卸载 / 禁用预装 UWP 应用（关键组件命中黑名单直接拒绝）；6 项推荐隐私保护：遥测、广告 ID、活动历史、开始菜单推荐、锁屏广告、传递优化 P2P |
+| 🖥 **显卡管理** | 多适配器信息、HAGS 硬件加速 GPU 计划（需重启）、厂商控制面板入口、按程序设置 GPU 偏好、禁用全屏优化（FSO） |
+| 💾 **内存管理** | 内存占用与提交量、Top 进程、工作集修剪与待机列表清理、磁盘容量概览 |
+| 🌐 **网络优化** | 网卡状态与实测延迟 / 丢包、DNS 预设一键切换（含 IPv6）、TCP 栈调优项（标注风险与是否需要管理员） |
+
+### 控制台
+
+| 页面 | 能力 |
+| :--- | :--- |
+| ⬇️ **软件更新** | 检查 `latest.json`、展示更新说明、下载后校验 SHA-256 与文件大小、安装后启动健康检查，初始化失败自动回滚 |
+| ⚙️ **设置与还原** | 模块开关（关掉的页面直接从导航隐藏）、开机自启、启动页、危险操作二次确认、自动更新、自动维护周期、全部更改的还原管理 |
+
+## 技术栈
+
+```text
+后端  Rust 2021
+      ├─ wry + tao        直接驱动 WebView2 窗口（不依赖 Tauri 运行时）
+      ├─ rusqlite         本地 SQLite（bundled，免装依赖）
+      ├─ sysinfo          硬件与进程指标采集
+      ├─ windows-sys      直接调 Win32 API（EcoQoS / 服务 / 注册表 / 电源）
+      └─ include_dir      把前端产物编译进 exe
+
+前端  React 19 + TypeScript + Vite 6
+      ├─ lucide-react     图标
+      └─ 自绘 CSS         无 UI 框架，零运行时样式依赖
+
+打包  embed-resource      管理员清单 + 图标嵌入
+      scripts/package.ps1 单文件自解压安装包 + 更新清单
+```
+
+## 仓库结构
+
+```text
+├─ src/                    Rust 后端（22 个模块）
+│  ├─ main.rs              窗口、消息循环、IPC 路由、单实例
+│  ├─ core.rs              应用状态与能力探测
+│  ├─ metrics.rs           性能指标采集
+│  ├─ processes.rs         进程扫描与 EcoQoS 接管
+│  ├─ cleanup.rs           清理规则与安全删除
+│  ├─ debloat.rs           预装应用与隐私项
+│  ├─ game.rs              游戏模式与场景切换
+│  ├─ gpu.rs               显卡、HAGS、FSO
+│  ├─ memory.rs            内存与磁盘
+│  ├─ network.rs           网卡、DNS、网络调优
+│  ├─ startup.rs           启动项与服务
+│  ├─ rules.rs             apps / games / services 规则加载
+│  ├─ overlay.rs           桌面悬浮窗
+│  ├─ tray.rs              托盘与单实例唤醒
+│  ├─ update.rs            更新检查、校验、回滚
+│  ├─ db.rs                本地 SQLite：设置、更改记录、会话、日志
+│  └─ util.rs              路径、注册表、HTTP、提权工具
+├─ ui/                     前端
+│  ├─ src/pages/           11 个功能页面
+│  ├─ src/mock.ts          浏览器预览用的模拟后端
+│  └─ web/                 构建产物，被 include_dir 嵌入 exe
+├─ rules/                  apps.json / games.json / services.json 规则集
+├─ assets/                 图标、PresentMon.exe、WebView2Loader.dll
+├─ installer/              安装器 stub 与卸载脚本
+├─ scripts/                package.ps1 打包脚本、图标与主题生成工具
+└─ build.rs                管理员清单 + 图标嵌入
+```
+
+## 环境要求
+
+| 依赖 | 版本 / 说明 |
+| :--- | :--- |
+| Windows 11 x64 | 目标系统（Win10 未适配） |
+| Rust | stable 工具链，GNU 或 MSVC 均可 |
+| MinGW-w64 | GNU 工具链需要 `gcc.exe`；脚本自动探测 `~/.tools/mingw64`、`C:\msys64\mingw64` 等位置 |
+| Node.js | 18 及以上，用于构建前端 |
+| WebView2 Runtime | Windows 11 一般已内置 |
+
+## 快速开始
+
+```powershell
+# 1. 前端依赖
+cd ui
+npm install
+npm run dev          # http://127.0.0.1:5183 ，浏览器里用 mock 数据预览界面
+
+# 2. 后端（管理员终端，构建期需写注册表与 WebView2 资源）
+cd ..
+cargo build
+cargo run
+```
+
+> [!IMPORTANT]
+> `ui` 的 `npm run build` 会先跑 `tsc --noEmit` 再 `vite build`，输出到 `ui/web`；Rust 侧通过 `include_dir` 把它编译进二进制。**改完前端必须重新 `cargo build`**，只刷新窗口是看不到变化的。
+
+## 打包与发布
+
+```powershell
+# 完整流程：构建前端 → 构建 Rust → 生成安装包 → 生成更新清单
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1
+
+# 指定版本与更新包下载前缀
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1 `
+  -Version 0.1.11 `
+  -VersionCode 20315 `
+  -PkgUrlBase https://cos.swszz.cn/smallest_control
+
+# 只重新打包，复用已有产物
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild
+```
+
+产物输出到 `dist/`（已在 `.gitignore` 中忽略）：
+
+| 文件 | 用途 |
+| :--- | :--- |
+| `Minima_<版本>.exe` | 更新包，供客户端在线更新下载 |
+| `MinimaSetup.exe` | 自解压安装包（stub + 负载 + `MINIMAPKG1` 页脚） |
+| `latest.json` | 更新清单：`version`、`version_code`、`pkg_url`、`sha256`、`size`、`release_time`、`notes` |
+
+发布时把 `Minima_<版本>.exe` 与 `latest.json` 一起上传到 `-PkgUrlBase` 指向的目录即可。更新说明从 `scripts/release_notes.txt` 读取，**每行一条**。
+
+## 数据与配置
+
+| 路径 | 内容 |
+| :--- | :--- |
+| `%LOCALAPPDATA%\Minima\` | 本地 SQLite（设置、更改记录、游戏会话、日志） |
+| `%LOCALAPPDATA%\Minima\rules\` | `apps.json` / `games.json` / `services.json`，可直接编辑，客户端监听变更并自动重载 |
+
+从旧版升级时，若 `Minima\` 不存在，会自动把 `%LOCALAPPDATA%\NexusControl\` 的内容复制过来。
+
+## 自动更新
+
+```text
+启动
+ └─ 静默拉取 latest.json（HTTPS，同域）
+     └─ version_code > 本机 APP_VERSION_CODE ? 有新版本
+         ├─ 下载更新包 → 校验 size + SHA-256 → 安装
+         └─ 重启后启动健康检查 → 界面初始化失败则自动回滚到上一版本
+```
+
+- 版本比较用独立的 `version_code`，与语义化版本号解耦
+- 清单地址与校验值都在后端读取，**不接受界面传入的地址或哈希**
+- 只有用户显式开启「自动更新」才会自动下载安装，否则仅在界面提示
+
+## 安全设计
+
+| 面向 | 措施 |
+| :--- | :--- |
+| 权限 | 默认 `requireAdministrator` 清单；构建期可用 `MINIMA_TEST_NO_MANIFEST=1` 临时降为 `asInvoker`（仅测试） |
+| 界面 | 严格 CSP、导航白名单、IPC 来源校验，不加载任何远程内容 |
+| 系统调用 | 统一走 `System32` 绝对路径，不落地临时提权脚本 |
+| 数据 | 所有写入本地 SQLite，不联网上报；仅更新检查为出站请求 |
+
+## 第三方组件
+
+| 组件 | 用途 | 说明 |
+| :--- | :--- | :--- |
+| `assets/PresentMon.exe` | 采集游戏帧率与呈现延迟 | 第三方开源工具，版权归其作者所有 |
+| `assets/WebView2Loader.dll` | WebView2 加载器 | Microsoft 可分发组件（Microsoft WebView2 SDK） |
+
+如需对外分发，建议补充各自的许可证声明文件。
+
+## 常见问题
+
+<details>
+<summary><b>编译在链接阶段失败 / 报 GNU 链接器错误</b></summary>
+
+项目路径含中文或空格时，GNU 链接器可能失败。打包脚本已把 `CARGO_TARGET_DIR` 指向纯 ASCII 路径，手动构建时建议同样设置：
+
+```powershell
+$env:CARGO_TARGET_DIR = "$env:USERPROFILE\.cache\minima-target"
+```
+</details>
+
+<details>
+<summary><b>提示缺少 WebView2Loader.dll</b></summary>
+
+它在 `assets/` 中，安装时随 exe 释放到同目录。单独把 `Minima.exe` 拷到别处会启动失败。
+</details>
+
+<details>
+<summary><b>窗口最小 1180×740，小屏放不下</b></summary>
+
+窗口会按主屏尺寸与 DPI 动态计算初始尺寸并居中，1366×768 与高缩放环境同样可用；1180×740 是下限保护。
+</details>
+
+<details>
+<summary><b>点了关闭但进程还在</b></summary>
+
+关闭按钮是隐藏到托盘。要真正退出，用托盘菜单里的「退出 Minima」，或在「设置与还原」中关闭开机自启后重启。
+</details>
+
+<details>
+<summary><b>改了前端，客户端里没变化</b></summary>
+
+前端产物被编译进 `Minima.exe`，需要重新 `cargo build`（或直接跑 `scripts\package.ps1`）才会更新。
+</details>
+
+## 版本信息
+
+| 项目 | 值 |
+| :--- | :--- |
+| 应用版本 | `0.1.11` |
+| 版本代码 | `20315` |
+| 更新清单 | `https://cos.swszz.cn/smallest_control/latest.json` |
+| 界面预览 | `https://mnm.swszz.cn/index.html` |
+| 最低系统 | Windows 11 x64 |
+
+## 免责声明
+
+本工具会修改系统注册表、服务、电源方案与网络配置。所有更改都保留还原记录，但仍建议在操作前创建系统还原点，并先在非生产环境验证。使用本工具造成的系统异常与数据损失由使用者自行承担。
