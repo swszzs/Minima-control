@@ -118,8 +118,67 @@ Copy-Item $builtExe $updatePkg -Force
 # 编译安装器 stub（使用 ASCII 输出目录）
 $stubExe = Join-Path $targetDir "minima_setup_stub.exe"
 $stubSrc = Join-Path $root "installer\stub.rs"
+
+# 安装包同样要有产品名与版本资源：签名对象缺少元数据会被拒绝
+$setupRc = Join-Path $targetDir "minima_setup.rc"
+$verNums = @()
+foreach ($p in ($Version.Split('.') + @('0', '0', '0', '0'))) {
+  if ($verNums.Count -ge 4) { break }
+  $n = 0
+  [void][int]::TryParse(($p -replace '\D', ''), [ref]$n)
+  $verNums += $n
+}
+$setupRcText = @"
+1 VERSIONINFO
+FILEVERSION $($verNums -join ',')
+PRODUCTVERSION $($verNums -join ',')
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "Minima"
+      VALUE "FileDescription", "Minima Setup - Windows 11 Performance Console"
+      VALUE "FileVersion", "$Version"
+      VALUE "InternalName", "MinimaSetup"
+      VALUE "LegalCopyright", "MIT License"
+      VALUE "OriginalFilename", "MinimaSetup.exe"
+      VALUE "ProductName", "Minima Setup"
+      VALUE "ProductVersion", "$Version"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+"@
+Set-Content -LiteralPath $setupRc -Value $setupRcText -Encoding ascii
+
+$hostTriple = ((& rustc -vV | Select-String '^host:').ToString() -split ':', 2)[1].Trim()
+$linkArgs = @()
+if ($hostTriple -match 'gnu$' -and $mingwBin -and (Test-Path (Join-Path $mingwBin "windres.exe"))) {
+  $resObj = Join-Path $targetDir "minima_setup_res.o"
+  & (Join-Path $mingwBin "windres.exe") -i $setupRc -o $resObj 2>$null
+  if ($LASTEXITCODE -eq 0) { $linkArgs = @("-C", "link-arg=$resObj") } else { Write-Warning "安装包版本资源编译失败，安装包将不带版本信息" }
+} elseif ($hostTriple -match 'msvc$') {
+  $rcCmd = Get-Command rc.exe -ErrorAction SilentlyContinue
+  if ($rcCmd) {
+    $resFile = Join-Path $targetDir "minima_setup.res"
+    & $rcCmd.Source /nologo /fo $resFile $setupRc 2>$null
+    if ($LASTEXITCODE -eq 0) { $linkArgs = @("-C", "link-arg=$resFile") } else { Write-Warning "安装包版本资源编译失败，安装包将不带版本信息" }
+  } else {
+    Write-Warning "未找到 rc.exe，安装包将不带版本信息"
+  }
+}
+
 $env:MINIMA_VERSION = $Version
-& rustc --edition 2021 -O -C panic=abort -C strip=symbols $stubSrc -o $stubExe
+& rustc --edition 2021 -O -C panic=abort -C strip=symbols @linkArgs $stubSrc -o $stubExe
 if ($LASTEXITCODE -ne 0) { throw "安装器 stub 编译失败" }
 Remove-Item Env:\MINIMA_VERSION -ErrorAction SilentlyContinue
 
