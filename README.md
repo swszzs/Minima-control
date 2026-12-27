@@ -9,10 +9,17 @@
 [![Rust](https://img.shields.io/badge/Rust-2021-000000?style=flat-square&logo=rust&logoColor=white)](https://github.com/swszzs/Minima-control)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://github.com/swszzs/Minima-control)
 [![Vite](https://img.shields.io/badge/Vite-6-646CFF?style=flat-square&logo=vite&logoColor=white)](https://github.com/swszzs/Minima-control)
+[![License](https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square)](LICENSE)
+[![Build](https://img.shields.io/github/actions/workflow/status/swszzs/Minima-control/build.yml?style=flat-square&label=build)](https://github.com/swszzs/Minima-control/actions/workflows/build.yml)
 
-[**🖥 界面预览**](https://mnm.swszz.cn/index.html) · [功能特性](#功能特性) · [快速开始](#快速开始) · [打包发布](#打包与发布) · [常见问题](#常见问题)
+[**🖥 界面预览**](https://mnm.swszz.cn/index.html) · [**⬇ 下载**](https://github.com/swszzs/Minima-control/releases/latest) · [功能特性](#功能特性) · [快速开始](#快速开始) · [打包发布](#打包与发布) · [常见问题](#常见问题)
 
 </div>
+
+> [!IMPORTANT]
+> **代码签名**：免费代码签名由 [SignPath.io](https://about.signpath.io/) 提供，证书由 [SignPath Foundation](https://signpath.org/) 签发。<br>
+> 各角色分工见 [代码签名策略](CODE_SIGNING_POLICY.md)，数据处理方式见 [隐私政策](PRIVACY.md)，许可条款见 [MIT License](LICENSE)。
+
 
 > 把「看性能」「清垃圾」「关后台」「调显卡」「改网络」这些散落在任务管理器、注册表、组策略和各家驱动面板里的操作，收拢到一个原生窗口里 —— 并且对每一次系统写入都留下备份与还原记录。
 
@@ -21,6 +28,7 @@
 ## 目录
 
 - [界面预览](#界面预览)
+- [下载与签名](#下载与签名)
 - [项目简介](#项目简介)
 - [功能特性](#功能特性)
 - [技术栈](#技术栈)
@@ -41,6 +49,26 @@
 **线上预览地址：<https://mnm.swszz.cn/index.html>**
 
 预览页是 `ui/web` 的构建产物，只渲染界面与交互，读不到真实硬件数据；完整体验需要运行客户端 `Minima.exe`。
+
+## 下载与签名
+
+正式版本只从 [GitHub Releases](https://github.com/swszzs/Minima-control/releases) 分发，仓库内不提交任何 `dist` 产物。
+
+| 文件 | 说明 |
+| :--- | :--- |
+| `MinimaSetup.exe` | 安装包（自解压，含卸载脚本） |
+| `Minima_<版本>.exe` | 免安装单文件主程序，也是自动更新的下载对象 |
+| `latest.json` | 更新清单，客户端启动时读取 |
+| `SHA256SUMS.txt` | 上述文件的 SHA-256 校验值 |
+
+安装与升级前建议先核对哈希：
+
+```powershell
+Get-FileHash .\Minima_0.1.11.exe -Algorithm SHA256
+Get-AuthenticodeSignature .\Minima_0.1.11.exe | Format-List Status, SignerCertificate
+```
+
+签名由 CI 从本仓库源码构建后提交 [SignPath](https://signpath.org/) 逐版本人工审批签发；未通过签名的构建不会发布。签名范围、团队角色与校验方法见 **[CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)**。
 
 ## 项目简介
 
@@ -221,10 +249,10 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild
 
 | 组件 | 用途 | 说明 |
 | :--- | :--- | :--- |
-| `assets/PresentMon.exe` | 采集游戏帧率与呈现延迟 | 第三方开源工具，版权归其作者所有 |
+| `assets/PresentMon.exe` | 采集游戏帧率与呈现延迟 | Intel PresentMon 2.6.1，MIT |
 | `assets/WebView2Loader.dll` | WebView2 加载器 | Microsoft 可分发组件（Microsoft WebView2 SDK） |
 
-如需对外分发，建议补充各自的许可证声明文件。
+版本、许可与分发方式（含 Rust / npm 依赖）的完整清单见 **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**。上述上游二进制不在本项目签名范围内。
 
 ## 常见问题
 
@@ -275,3 +303,15 @@ $env:CARGO_TARGET_DIR = "$env:USERPROFILE\.cache\minima-target"
 ## 免责声明
 
 本工具会修改系统注册表、服务、电源方案与网络配置。所有更改都保留还原记录，但仍建议在操作前创建系统还原点，并先在非生产环境验证。使用本工具造成的系统异常与数据损失由使用者自行承担。
+
+## 许可与合规
+
+| 文档 | 内容 |
+| :--- | :--- |
+| [LICENSE](LICENSE) | MIT 许可 |
+| [PRIVACY.md](PRIVACY.md) | 隐私政策：唯一出站请求为更新检查 |
+| [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) | 代码签名策略、团队角色、产物校验方法 |
+| [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | 第三方组件与许可 |
+
+卸载方式：安装包会在程序目录放置 `uninstall.ps1`，也可直接删除安装目录；程序不会残留后台服务。用户数据位于 `%LOCALAPPDATA%\Minima`，需要彻底清理时手动删除该目录即可。
+

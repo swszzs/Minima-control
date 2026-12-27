@@ -1,0 +1,165 @@
+name: release
+
+# 推送 v* 标签即触发。发布流程与 SignPath 代码签名策略见 CODE_SIGNING_POLICY.md
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的标签（如 v0.1.11）"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  # package.ps1 内部固定使用该目录，两边保持一致
+  CARGO_TARGET_DIR: ${{ github.workspace }}\.cache\minima-target
+
+jobs:
+  release:
+    name: Build, sign, publish
+    runs-on: windows-latest
+    steps:
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          if (-not $tag) { throw "缺少标签名" }
+          $version = $tag.TrimStart("v")
+          "tag=$tag"       >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+
+      - name: Install UI deps
+        working-directory: ui
+        run: npm ci
+
+      - name: Build UI
+        working-directory: ui
+        run: npm run build
+
+      - name: Build Rust (release)
+        run: cargo build --release
+
+      # ---- 以下 SignPath 步骤需在申请通过后启用 ----
+      # 仓库 Variables 需要设置：
+      #   SIGNPATH_ORG_ID / SIGNPATH_PROJECT_SLUG / SIGNPATH_POLICY_SLUG / SIGNPATH_CONFIG_PAYLOAD /
+      #   SIGNPATH_CONFIG_INSTALLER
+      # 仓库 Secrets 需要设置：SIGNPATH_API_TOKEN
+      # 未配置 Variables 时自动跳过，产出未签名版本。
+
+      - name: Upload unsigned payload for signing
+        if: ${{ vars.SIGNPATH_ORG_ID != '' }}
+        id: payload-artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-payload
+          path: .cache/minima-target/release/Minima.exe
+          if-no-files-found: error
+
+      - name: Sign payload
+        if: ${{ vars.SIGNPATH_ORG_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_CONFIG_PAYLOAD }}
+          github-artifact-id: ${{ steps.payload-artifact.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-payload
+
+      - name: Replace payload with signed binary
+        if: ${{ vars.SIGNPATH_ORG_ID != '' }}
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem -Recurse -Filter Minima.exe signed-payload | Select-Object -First 1
+          if (-not $signed) { throw "未取回签名后的 Minima.exe" }
+          Copy-Item $signed.FullName ".cache\minima-target\release\Minima.exe" -Force
+          $sig = Get-AuthenticodeSignature ".cache\minima-target\release\Minima.exe"
+          "签名状态: $($sig.Status) / $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne "Valid") { throw "签名校验失败：$($sig.Status)" }
+
+      - name: Package installer
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File scripts/package.ps1 -SkipBuild -Version "${{ steps.ver.outputs.version }}" -OutDir dist
+
+      - name: Sign installer
+        if: ${{ vars.SIGNPATH_ORG_ID != '' }}
+        id: installer-artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-installer
+          path: dist/MinimaSetup.exe
+          if-no-files-found: error
+
+      - name: Submit installer signing
+        if: ${{ vars.SIGNPATH_ORG_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_CONFIG_INSTALLER }}
+          github-artifact-id: ${{ steps.installer-artifact.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-installer
+
+      - name: Replace installer with signed binary
+        if: ${{ vars.SIGNPATH_ORG_ID != '' }}
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem -Recurse -Filter MinimaSetup.exe signed-installer | Select-Object -First 1
+          if (-not $signed) { throw "未取回签名后的安装包" }
+          Copy-Item $signed.FullName "dist\MinimaSetup.exe" -Force
+          $sig = Get-AuthenticodeSignature "dist\MinimaSetup.exe"
+          if ($sig.Status -ne "Valid") { throw "安装包签名校验失败：$($sig.Status)" }
+
+      - name: Generate checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem dist -File | Where-Object { $_.Extension -in ".exe", ".json" } | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)"
+          } | Set-Content -Encoding utf8 dist/SHA256SUMS.txt
+          Get-Content dist/SHA256SUMS.txt
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Minima ${{ steps.ver.outputs.version }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: |
+            dist/Minima_${{ steps.ver.outputs.version }}.exe
+            dist/MinimaSetup.exe
+            dist/latest.json
+            dist/SHA256SUMS.txt
