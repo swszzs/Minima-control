@@ -1,5 +1,7 @@
 # 隐私政策
 
+> **English summary** — Minima Console runs entirely on the local device. It does not collect telemetry. The only network request is an update check to `https://cos.swszz.cn/smallest_control/latest.json`, which transmits no personal data (only the standard HTTPS request headers, including your IP address, as with any network request). No account, no analytics, no crash reporting, no advertising SDK.
+
 Minima 在本地运行。除下列明确说明的唯一一种情况外，程序**不会把任何信息传输到其他联网系统**。
 
 ## 唯一的出站请求
