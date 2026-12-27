@@ -68,7 +68,8 @@ $env:Path = "$cargoBin;" + $(if ($mingwBin) { "$mingwBin;" } else { "" }) + $env
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { throw "未找到 cargo，请先安装 Rust 工具链" }
 
 # 使用 ASCII 路径作为 target 目录，避免中文路径导致 GNU 链接器失败
-$targetDir = Join-Path $env:USERPROFILE ".cache\minima-target"
+# 若外部（如 CI）已指定 CARGO_TARGET_DIR，则沿用，避免产物路径不一致
+$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $env:USERPROFILE ".cache\minima-target" }
 $env:CARGO_TARGET_DIR = $targetDir
 
 if (-not $SkipBuild) {
