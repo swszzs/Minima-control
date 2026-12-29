@@ -20,12 +20,12 @@
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\package.ps1
-  powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -Version 0.1.0 -VersionCode 20304 -PkgUrlBase https://cos.swszz.cn/smallest_control
+  powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -Version 0.1.0 -VersionCode 20304 -PkgUrlBase <更新包地址前缀>
 #>
 param(
   [string]$Version = "",
   [int]$VersionCode = 0,
-  [string]$PkgUrlBase = "https://cos.swszz.cn/smallest_control",
+  [string]$PkgUrlBase = "",
   [string]$OutDir = "",
   [switch]$SkipBuild
 )
@@ -49,10 +49,23 @@ if ($VersionCode -le 0) {
   Write-Warning "参数 VersionCode=$VersionCode 与 src/update.rs 中的 APP_VERSION_CODE=$codeFromSrc 不一致，请确认客户端版本号。"
 }
 
+$builtinBase = $false
+if (-not $PkgUrlBase) {
+  # 私有下载前缀不在此明文保存，按与客户端一致的编码规则解码
+  $key = 0x5A, 0x3C, 0x91, 0x27, 0xE4, 0x6B, 0xD2
+  $hex = '3257db0aebca47aca7e9629f6c369b971b06a94891a2fb39a38f28e44ae050896ae0be080c'
+  $raw = New-Object byte[] ($hex.Length / 2)
+  for ($i = 0; $i -lt $raw.Length; $i++) {
+    $b = [Convert]::ToByte($hex.Substring($i * 2, 2), 16)
+    $raw[$i] = [byte]($b -bxor $key[$i % $key.Length] -bxor (($i * 31) -band 0xFF))
+  }
+  $PkgUrlBase = [Text.Encoding]::UTF8.GetString($raw)
+  $builtinBase = $true
+}
 $PkgUrlBase = $PkgUrlBase.TrimEnd('/')
 Write-Host "== Minima 打包 ==" -ForegroundColor Cyan
 Write-Host "版本: $Version (version_code=$VersionCode)"
-Write-Host "更新地址前缀: $PkgUrlBase"
+if ($builtinBase) { Write-Host "更新地址前缀: 内置私有地址（已隐藏）" } else { Write-Host "更新地址前缀: 自定义地址（已隐藏）" }
 Write-Host "输出目录: $OutDir"
 
 # 工具链 PATH
@@ -79,6 +92,16 @@ if (-not $SkipBuild) {
   if (Test-Path $webDir) {
     & attrib.exe -R "$webDir\*" /S /D 2>$null | Out-Null
     Remove-Item -Recurse -Force $webDir -ErrorAction SilentlyContinue
+    if (Test-Path $webDir) {
+      # OneDrive 占位文件可能导致旧构建目录无法直接删除，改为重命名后再让 Vite 重新创建
+      $staleWeb = Join-Path $uiDir ("web_stale_" + (Get-Date -Format 'yyyyMMddHHmmss'))
+      try {
+        [IO.Directory]::Move($webDir, $staleWeb)
+        Write-Host "旧前端构建目录无法删除，已重命名为 $staleWeb" -ForegroundColor Yellow
+      } catch {
+        Write-Warning "无法清理旧前端构建目录：$($_.Exception.Message)"
+      }
+    }
   }
   Push-Location $uiDir
   try {
@@ -291,4 +314,4 @@ Get-ChildItem $OutDir -File | Sort-Object Name | ForEach-Object {
 }
 Write-Host "`nlatest.json:" -ForegroundColor Cyan
 Get-Content $jsonPath
-Write-Host "`n提示：dist 仅包含 Minima_$Version.exe（更新包）、MinimaSetup.exe（安装包）与 latest.json；将更新包与 latest.json 上传到 $PkgUrlBase/ 即可支持在线更新。"
+Write-Host "`n提示：dist 仅包含 Minima_$Version.exe（更新包）、MinimaSetup.exe（安装包）与 latest.json；将更新包与 latest.json 上传到配置的更新目录即可支持在线更新。"

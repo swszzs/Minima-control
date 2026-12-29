@@ -7,7 +7,7 @@ use crate::state::AppState;
 use crate::util::{app_data_dir, atomic_write, http_get_https, powershell_exe, ps_encoded_command, sha256_hex};
 
 /// 与打包脚本写入 latest.json 的 version_code 对应
-pub const APP_VERSION_CODE: u64 = 20315;
+pub const APP_VERSION_CODE: u64 = 20321;
 
 fn ps_escape(s: &str) -> String {
     s.replace('\'', "''")
@@ -34,6 +34,28 @@ fn url_host(url: &str) -> String {
     authority.split(':').next().unwrap_or("").to_lowercase()
 }
 
+/// 统一的更新包规范地址：内置下载前缀 + Minima_<版本>.exe
+/// 与打包脚本生成 latest.json 的命名保持一致，避免清单与安装包链接不一致导致 404
+fn canonical_pkg_url(version: &str) -> Option<String> {
+    let v = version.trim();
+    if v.is_empty() || !v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) {
+        return None;
+    }
+    let base = crate::endpoints::package_base_url();
+    let url = format!("{}/Minima_{v}.exe", base.trim_end_matches('/'));
+    validate_url(&url).ok()?;
+    Some(url)
+}
+
+fn preferred_pkg_url(feed_url: &str, version: &str, manifest_url: &str) -> String {
+    if let Some(canonical) = canonical_pkg_url(version) {
+        if url_host(&canonical) == url_host(feed_url) {
+            return canonical;
+        }
+    }
+    manifest_url.to_string()
+}
+
 struct Feed {
     version: String,
     version_code: u64,
@@ -53,7 +75,12 @@ fn fetch_feed(url: &str) -> Result<Feed, String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("更新清单解析失败：{e}"))?;
     let version = v.get("version").and_then(|x| x.as_str()).unwrap_or("").to_string();
     let version_code = v.get("version_code").and_then(|x| x.as_u64()).unwrap_or(0);
-    let pkg_url = v.get("pkg_url").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    let mut pkg_url = v.get("pkg_url").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    if pkg_url.is_empty() {
+        if let Some(canonical) = canonical_pkg_url(&version) {
+            pkg_url = canonical;
+        }
+    }
     let sha256 = v.get("sha256").and_then(|x| x.as_str()).unwrap_or("").to_lowercase();
     let size = v.get("size").and_then(|x| x.as_u64()).unwrap_or(0);
     let release_time = v.get("release_time").and_then(|x| x.as_str()).unwrap_or("").to_string();
@@ -79,10 +106,10 @@ fn fetch_feed(url: &str) -> Result<Feed, String> {
     Ok(Feed { version, version_code, pkg_url, sha256, size, release_time, notes })
 }
 
-pub fn check(state: &AppState, url_override: Option<String>) -> Result<Value, String> {
+pub fn check(_state: &AppState, url_override: Option<String>) -> Result<Value, String> {
     let url = url_override
         .filter(|u| !u.trim().is_empty())
-        .unwrap_or_else(|| state.settings_snapshot().update_feed_url);
+        .unwrap_or_else(crate::endpoints::update_feed_url);
     let feed = fetch_feed(&url)?;
     let has_update = feed.version_code > APP_VERSION_CODE;
     Ok(json!({
@@ -91,26 +118,45 @@ pub fn check(state: &AppState, url_override: Option<String>) -> Result<Value, St
         "latest": {
             "version": feed.version,
             "versionCode": feed.version_code,
-            "pkgUrl": feed.pkg_url,
+            "pkgUrl": preferred_pkg_url(&url, &feed.version, &feed.pkg_url),
             "sha256": feed.sha256,
             "size": feed.size,
             "releaseTime": feed.release_time,
             "notes": feed.notes,
         },
         "hasUpdate": has_update,
-        "feedUrl": url.trim(),
     }))
 }
 
 /// 安装更新：不信任渲染层传入的地址/哈希/大小，全部由后端重新读取清单并校验
-pub fn install(state: &AppState) -> Result<Value, String> {
-    let feed_url = state.settings_snapshot().update_feed_url;
+pub fn install(_state: &AppState) -> Result<Value, String> {
+    let feed_url = crate::endpoints::update_feed_url();
     validate_url(&feed_url)?;
     let feed = fetch_feed(&feed_url)?;
     if feed.version_code <= APP_VERSION_CODE {
         return Err("当前已是最新版本，无需安装更新".into());
     }
-    let bytes = http_get_https(&feed.pkg_url, 256 * 1024 * 1024).map_err(|e| format!("下载更新包失败：{e}"))?;
+    // 优先使用统一的规范下载地址，失败时再回退到清单中的地址，避免旧清单链接差异导致 404
+    let mut candidates: Vec<String> = Vec::new();
+    let preferred = preferred_pkg_url(&feed_url, &feed.version, &feed.pkg_url);
+    if validate_url(&preferred).is_ok() && url_host(&preferred) == url_host(&feed_url) {
+        candidates.push(preferred);
+    }
+    if !candidates.iter().any(|u| u == &feed.pkg_url) {
+        candidates.push(feed.pkg_url.clone());
+    }
+    let mut downloaded: Option<Vec<u8>> = None;
+    let mut last_err = String::new();
+    for candidate in &candidates {
+        match http_get_https(candidate, 256 * 1024 * 1024) {
+            Ok(bytes) => {
+                downloaded = Some(bytes);
+                break;
+            }
+            Err(e) => last_err = e,
+        }
+    }
+    let bytes = downloaded.ok_or_else(|| format!("下载更新包失败：{last_err}"))?;
     if bytes.len() as u64 != feed.size {
         return Err(format!("更新包大小不匹配（期望 {} 字节，实际 {} 字节）", feed.size, bytes.len()));
     }
@@ -204,11 +250,23 @@ mod tests {
 
     #[test]
     fn update_urls_must_be_https() {
-        assert!(validate_url("https://cos.swszz.cn/smallest_control/latest.json").is_ok());
-        assert!(validate_url("http://cos.swszz.cn/latest.json").is_err());
+        assert!(validate_url("https://update.example.com/app/latest.json").is_ok());
+        assert!(validate_url("http://update.example.com/latest.json").is_err());
         assert!(validate_url("file:///C:/latest.json").is_err());
         assert!(validate_url("https://user@evil.example/latest.json").is_err());
         assert!(validate_url("").is_err());
+    }
+
+    #[test]
+    fn canonical_package_url_is_unified() {
+        let feed = crate::endpoints::update_feed_url();
+        let version = env!("CARGO_PKG_VERSION");
+        let canonical = canonical_pkg_url(version).expect("应生成规范更新包地址");
+        assert!(canonical.starts_with("https://"));
+        assert_eq!(url_host(&canonical), url_host(&feed));
+        assert!(canonical.ends_with(&format!("/Minima_{version}.exe")));
+        assert_eq!(preferred_pkg_url(&feed, version, "https://example.invalid/old.exe"), canonical);
+        assert!(canonical_pkg_url("../evil").is_none());
     }
 
     #[test]

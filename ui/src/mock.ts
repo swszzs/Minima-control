@@ -7,7 +7,7 @@ const nowMs = () => Date.now();
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
 
 const caps = {
-  appVersion: '0.1.0',
+  appVersion: '0.1.17',
   osName: 'Windows 11',
   osBuild: 26200,
   osUbr: 7623,
@@ -33,30 +33,46 @@ const caps = {
 };
 
 const defaultSettings = {
-  modules: { monitor: true, game: true, startup: true, cleanup: true, debloat: true, gpu: true, memory: true, network: true },
+  modules: { monitor: true, game: true, startup: true, cleanup: true, debloat: true, gpu: true, memory: true, network: true, winupdate: true },
   autoStart: true,
   launchPage: 'dashboard',
   confirmDangerous: true,
   overlay: { enabled: false, position: 'top-right', metrics: ['cpu', 'gpu', 'ram', 'fps', 'temp', 'cpupower', 'gpupower'], opacity: 0.92 },
-  autoGameMode: true,
+  autoGameMode: false,
   backgroundEcoqos: false,
   autoMaintenance: false,
   maintenanceIntervalMin: 60,
+  autoMemoryClean: false,
+  memoryCleanThreshold: 90,
+  memoryCleanIntervalMin: 30,
+  memoryCleanMethods: [],
+  lastMemoryClean: 0,
   game: {
-    ecoqosBackground: true,
-    highPerfPower: true,
-    pauseMaintenance: true,
+    ecoqosBackground: false,
+    highPerfPower: false,
+    pauseMaintenance: false,
     muteNotifications: false,
-    gpuPreference: true,
+    gpuPreference: false,
     disableFso: false,
-    boostForeground: true,
+    boostForeground: false,
   },
   cleanupCategories: ['userTemp', 'winTemp', 'updateCache', 'deliveryOpt', 'crashDumps', 'thumbCache', 'recycleBin'],
   createdPowerPlan: '',
   lastMaintenance: 0,
   recommendedAppliedAt: 0,
-  updateFeedUrl: 'https://cos.swszz.cn/smallest_control/latest.json',
+  updateFeedUrl: '',
   autoUpdate: false,
+  windowsUpdatePaused: false,
+};
+
+const recommendedGame = {
+  ecoqosBackground: true,
+  highPerfPower: true,
+  pauseMaintenance: true,
+  muteNotifications: false,
+  gpuPreference: true,
+  disableFso: false,
+  boostForeground: true,
 };
 
 let settings: any = clone(defaultSettings);
@@ -194,12 +210,30 @@ const games = [
 ];
 let library: any = {
   games: clone(games),
-  version: 3,
-  updated: '2026-12-26',
-  note: '游戏识别规则：exe 为进程名（不区分大小写）。可自行添加自定义游戏，保存后自动重新评估。',
+  version: 5,
+  updated: '2026-12-27',
+  note: '游戏识别规则：exe 为进程名（不区分大小写）。规则从云端自动下载更新，自定义游戏会保留。',
   rulesDir: caps.rulesDir,
   appsCount: 41,
   servicesWhitelist: 49,
+  gamesVersion: 5,
+  gamesUpdated: '2026-12-27',
+  gamesCount: games.length,
+  customGames: 0,
+  appsVersion: 3,
+  appsUpdated: '2026-12-26',
+  appsNote: '应用目录规则：用于精简瘦身页的预装应用识别与风险提示。',
+  servicesVersion: 4,
+  servicesUpdated: '2026-12-27',
+  servicesNote: '服务白名单规则：用于启动项与服务页的已知服务说明。',
+  servicesKnown: 27,
+  allDownloaded: true,
+  lastSyncAt: nowSec() - 3600,
+  files: {
+    game: { file: 'game.json', label: '游戏识别规则', exists: true, version: 5, updated: '2026-12-27', count: games.length, customCount: 0 },
+    apps: { file: 'apps.json', label: '应用目录规则', exists: true, version: 3, updated: '2026-12-26', count: 41 },
+    services: { file: 'services.json', label: '服务白名单规则', exists: true, version: 4, updated: '2026-12-27', count: 49, knownCount: 27 },
+  },
 };
 
 let sessions: any[] = [
@@ -364,6 +398,50 @@ let netInfo: any = {
   ],
   isAdmin: true,
 };
+
+const winUpdateState: { autoRenew: boolean; start: string | null; expiry: string | null; policyNoAutoUpdate: boolean } = {
+  autoRenew: false,
+  start: null,
+  expiry: null,
+  policyNoAutoUpdate: false,
+};
+
+function winUpdateInfo() {
+  const farFuture = !!winUpdateState.expiry && winUpdateState.expiry.startsWith('9999-12-31');
+  const paused = !!winUpdateState.expiry && winUpdateState.expiry > new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+  return {
+    supported: true,
+    isAdmin: true,
+    osName: caps.osName,
+    osBuild: caps.osBuild,
+    osDisplayVersion: caps.osDisplayVersion,
+    osEdition: caps.osEdition,
+    isHome: false,
+    legacy: caps.osBuild < 22621,
+    strategy: 'pause',
+    strategyLabel: '系统原生暂停更新日期（Windows 11 新版机制）',
+    autoRenew: winUpdateState.autoRenew,
+    paused,
+    farFuture,
+    needsRenew: winUpdateState.autoRenew && !farFuture,
+    pauseExpiry: winUpdateState.expiry,
+    targetDate: '9999-12-31T23:59:59Z',
+    policyNoAutoUpdate: winUpdateState.policyNoAutoUpdate,
+    policyApplicable: true,
+    uxKey: 'SOFTWARE\\Microsoft\\WindowsUpdate\\UX\\Settings',
+    policyKey: 'SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU',
+    registry: {
+      pauseUpdatesStartTime: winUpdateState.start,
+      pauseUpdatesExpiryTime: winUpdateState.expiry,
+      pauseFeatureUpdatesStartTime: winUpdateState.start,
+      pauseFeatureUpdatesEndTime: winUpdateState.expiry,
+      pauseQualityUpdatesStartTime: winUpdateState.start,
+      pauseQualityUpdatesEndTime: winUpdateState.expiry,
+      flightSettingsMaxPauseDays: winUpdateState.autoRenew ? 36500 : null,
+      policyNoAutoUpdate: winUpdateState.policyNoAutoUpdate,
+    },
+  };
+}
 
 function recalcHealth() {
   const enabledStartup = startupItems.filter((i) => i.enabled && ['run', 'startupFolder', 'uwp'].includes(i.kind)).length;
@@ -661,6 +739,30 @@ export async function mockCall(cmd: string, args: any = {}): Promise<any> {
     case 'rules.reload':
       addLog('info', 'rules', '已重新加载规则并重新评估场景');
       return { library: clone(library), delta: { updated: clone(processes), removed: [], ts: nowMs(), summary: summary() } };
+    case 'rules.checkUpdate':
+    case 'rules.sync': {
+      const only = args.file ? String(args.file).replace(/\.json$/, '') : '';
+      const keys = only ? [only] : ['game', 'apps', 'services'];
+      const results = keys.map((k: string) => {
+        const f = library.files[k];
+        if (f) f.exists = true;
+        const labels: Record<string, string> = { game: '游戏识别规则', apps: '应用目录规则', services: '服务白名单规则' };
+        return {
+          file: `${k}.json`,
+          label: labels[k] || k,
+          status: 'upToDate',
+          version: f?.version || 0,
+          previousVersion: f?.version || 0,
+          updated: f?.updated || '',
+          count: f?.count || 0,
+          message: '已是最新',
+        };
+      });
+      library.allDownloaded = true;
+      library.lastSyncAt = nowSec();
+      addLog('info', 'rules', `规则已是最新：game.json v${library.gamesVersion} / apps.json v${library.appsVersion} / services.json v${library.servicesVersion}`);
+      return { updated: false, version: library.version, library: clone(library), results, updatedFiles: [], failedFiles: [], errors: [] };
+    }
     case 'startup.list': {
       const startupEnabled = startupItems.filter((i) => i.enabled && ['run', 'startupFolder', 'uwp'].includes(i.kind)).length;
       const autoServices = startupItems.filter((i) => i.kind === 'service' && i.enabled && i.location.includes('自动')).length;
@@ -785,15 +887,65 @@ export async function mockCall(cmd: string, args: any = {}): Promise<any> {
       return memoryInfo();
     case 'memory.boost': {
       if (scene.gameMode) throw new Error('游戏模式中已暂停内存加速，避免引起游戏卡顿；请先退出游戏模式');
+      const labels: Record<string, string> = {
+        trimWorkingSets: '回收后台进程工作集',
+        emptyWorkingSets: '清空全部进程工作集',
+        emptyFileCache: '清空系统文件缓存',
+        flushModified: '刷新已修改页面列表',
+        purgeLowPriority: '清空低优先级待机列表',
+        purgeStandby: '清空待机列表',
+      };
+      const keys = Object.keys(labels).filter((k) => Boolean((args as any)[k]));
+      if (!keys.length) throw new Error('请至少选择一种内存优化方式');
       const before = metrics.memUsedGb;
-      const freed = +(0.8 + Math.random() * 1.2).toFixed(2);
+      const freed = +(0.6 + keys.length * 0.45 + Math.random() * 0.8).toFixed(2);
       const after = +Math.max(6, before - freed).toFixed(2);
       metrics = { ...metrics, memUsedGb: after, memPercent: +((after / 31.2) * 100).toFixed(1) };
-      addLog('success', 'memory', `内存加速完成：释放约 ${(freed * 1024).toFixed(0)} MB，回收 9 个后台进程工作集，已清空待机列表`);
-      return { beforeUsedGb: before, afterUsedGb: after, freedMb: Math.round(freed * 1024), trimmed: 9, standbyPurged: true, standbyMessage: null, note: '内存加速会回收后台进程工作集并清空待机列表；Windows 会按需重新载入页面，属正常现象。' };
+      const methods = keys.map((k) => ({
+        key: k,
+        label: labels[k],
+        ok: true,
+        message: k === 'trimWorkingSets' ? '回收 9 个后台进程' : `已完成${labels[k]}`,
+      }));
+      const standby = methods.find((m) => m.key === 'purgeStandby');
+      addLog('success', 'memory', `内存加速完成：释放约 ${(freed * 1024).toFixed(0)} MB，完成 ${methods.length} 项清理`);
+      return {
+        beforeUsedGb: before,
+        afterUsedGb: after,
+        freedMb: Math.round(freed * 1024),
+        trimmed: keys.includes('trimWorkingSets') ? 9 : 0,
+        standbyPurged: Boolean(standby),
+        standbyMessage: null,
+        methods,
+        note: '内存加速会按所选项目回收工作集、系统文件缓存与待机/页面列表；Windows 会按需重新载入页面，属正常现象。',
+      };
     }
     case 'network.info':
       return clone(netInfo);
+    case 'winupdate.info':
+      return winUpdateInfo();
+    case 'winupdate.pause': {
+      winUpdateState.start = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+      winUpdateState.expiry = '9999-12-31T23:59:59Z';
+      winUpdateState.autoRenew = true;
+      winUpdateState.policyNoAutoUpdate = false;
+      settings.windowsUpdatePaused = true;
+      addLog('success', 'winupdate', '已暂停 Windows 更新至 9999-12-31，并启用启动时与每小时自动续期');
+      const info = winUpdateInfo();
+      emit('winupdate', info);
+      return info;
+    }
+    case 'winupdate.resume': {
+      winUpdateState.start = null;
+      winUpdateState.expiry = null;
+      winUpdateState.autoRenew = false;
+      winUpdateState.policyNoAutoUpdate = false;
+      settings.windowsUpdatePaused = false;
+      addLog('info', 'winupdate', '已恢复 Windows 更新（清除暂停日期、最大暂停天数与兼容策略）');
+      const info = winUpdateInfo();
+      emit('winupdate', info);
+      return info;
+    }
     case 'network.setDns': {
       if (args.preset === 'custom') {
         const list = (args.custom || []).filter(Boolean);
@@ -889,11 +1041,11 @@ export async function mockCall(cmd: string, args: any = {}): Promise<any> {
     case 'update.check':
       return {
         currentVersion: caps.appVersion,
-        currentVersionCode: 20315,
+        currentVersionCode: 20321,
         latest: {
           version: '0.2.0',
           versionCode: 20305,
-          pkgUrl: 'https://cos.swszz.cn/smallest_control/Minima-0.2.0.exe',
+          pkgUrl: 'https://example.invalid/Minima-0.2.0.exe',
           sha256: 'c117c05c37e710f379c79642ababd47a9c0919401cb4bbb0f2dd1ea8cbbe48bd',
           size: 6725203,
           releaseTime: '2026-12-26T12:00:00+08:00',
@@ -905,7 +1057,6 @@ export async function mockCall(cmd: string, args: any = {}): Promise<any> {
           ],
         },
         hasUpdate: true,
-        feedUrl: settings.updateFeedUrl,
       };
     case 'update.install': {
       const ver = '0.2.0';
@@ -945,12 +1096,21 @@ export async function mockCall(cmd: string, args: any = {}): Promise<any> {
       return { overlay: clone(settings.overlay) };
     }
     case 'settings.applyRecommended': {
-      settings.modules = clone(defaultSettings.modules);
+      settings.modules = { monitor: true, game: true, startup: true, cleanup: true, debloat: true, gpu: true, memory: true, network: true, winupdate: true };
+      settings.autoStart = true;
       settings.autoGameMode = true;
       settings.backgroundEcoqos = true;
       settings.confirmDangerous = true;
-      settings.game = clone(defaultSettings.game);
-      settings.cleanupCategories = clone(defaultSettings.cleanupCategories);
+      settings.overlay = { enabled: true, position: 'top-right', metrics: ['cpu', 'gpu', 'ram', 'fps', 'temp', 'cpupower', 'gpupower'], opacity: 0.92 };
+      emit('overlay', clone(settings.overlay));
+      settings.autoMaintenance = true;
+      settings.maintenanceIntervalMin = 60;
+      settings.autoMemoryClean = true;
+      settings.memoryCleanThreshold = 90;
+      settings.memoryCleanIntervalMin = 30;
+      settings.memoryCleanMethods = ['trimWorkingSets', 'emptyFileCache', 'purgeLowPriority'];
+      settings.game = clone(recommendedGame);
+      settings.cleanupCategories = ['userTemp', 'winTemp', 'updateCache', 'deliveryOpt', 'crashDumps', 'thumbCache', 'recycleBin'];
       settings.recommendedAppliedAt = nowSec();
       privacyItems = privacyItems.map((p) => (p.recommended && p.supported ? { ...p, active: true } : p));
       processes = processes.map((p) => (!p.protected && !p.isForeground && !p.isGame && ['Code.exe', 'WeChat.exe', 'QQ.exe', 'Discord.exe', 'Steam.exe', 'NVIDIA Overlay.exe'].includes(p.name) ? { ...p, eco: true, status: 'eco', priority: 'below' } : p));

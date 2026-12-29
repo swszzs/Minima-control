@@ -8,6 +8,7 @@ export type PageId =
   | 'gpu'
   | 'memory'
   | 'network'
+  | 'winupdate'
   | 'update'
   | 'settings';
 
@@ -46,6 +47,7 @@ export interface Modules {
   gpu: boolean;
   memory: boolean;
   network: boolean;
+  winupdate: boolean;
 }
 
 export interface OverlayConfig {
@@ -75,6 +77,11 @@ export interface Settings {
   backgroundEcoqos: boolean;
   autoMaintenance: boolean;
   maintenanceIntervalMin: number;
+  autoMemoryClean: boolean;
+  memoryCleanThreshold: number;
+  memoryCleanIntervalMin: number;
+  memoryCleanMethods: string[];
+  lastMemoryClean: number;
   game: GameStrategy;
   cleanupCategories: string[];
   createdPowerPlan: string;
@@ -82,6 +89,7 @@ export interface Settings {
   recommendedAppliedAt: number;
   updateFeedUrl: string;
   autoUpdate: boolean;
+  windowsUpdatePaused: boolean;
 }
 
 export interface Metrics {
@@ -192,6 +200,38 @@ export interface GameRule {
   custom?: boolean;
 }
 
+export interface RuleFileState {
+  file: string;
+  label: string;
+  exists: boolean;
+  version: number;
+  updated: string;
+  count: number;
+  customCount?: number;
+  knownCount?: number;
+}
+
+export interface RulesSyncFileResult {
+  file: string;
+  label: string;
+  status: 'updated' | 'upToDate' | 'error' | string;
+  version: number;
+  previousVersion: number;
+  updated: string;
+  count: number;
+  message: string;
+}
+
+export interface RulesSyncResult {
+  updated: boolean;
+  version: number;
+  library: Library;
+  results: RulesSyncFileResult[];
+  updatedFiles: string[];
+  failedFiles: string[];
+  errors: string[];
+}
+
 export interface Library {
   games: GameRule[];
   version: number;
@@ -200,6 +240,24 @@ export interface Library {
   rulesDir: string;
   appsCount: number;
   servicesWhitelist: number;
+  gamesVersion: number;
+  gamesUpdated: string;
+  gamesCount: number;
+  customGames: number;
+  appsVersion: number;
+  appsUpdated: string;
+  appsNote: string;
+  servicesVersion: number;
+  servicesUpdated: string;
+  servicesNote: string;
+  servicesKnown: number;
+  allDownloaded: boolean;
+  lastSyncAt: number;
+  files: {
+    game: RuleFileState;
+    apps: RuleFileState;
+    services: RuleFileState;
+  };
 }
 
 export interface GameSession {
@@ -366,6 +424,7 @@ export interface MemoryBoostResult {
   trimmed: number;
   standbyPurged: boolean;
   standbyMessage?: string | null;
+  methods: { key: string; label: string; ok: boolean; message: string }[];
   note: string;
 }
 
@@ -407,6 +466,41 @@ export interface NetworkInfo {
   error?: string;
 }
 
+export interface WinUpdateRegistry {
+  pauseUpdatesStartTime: string | null;
+  pauseUpdatesExpiryTime: string | null;
+  pauseFeatureUpdatesStartTime: string | null;
+  pauseFeatureUpdatesEndTime: string | null;
+  pauseQualityUpdatesStartTime: string | null;
+  pauseQualityUpdatesEndTime: string | null;
+  flightSettingsMaxPauseDays: number | null;
+  policyNoAutoUpdate: boolean;
+}
+
+export interface WinUpdateInfo {
+  supported: boolean;
+  isAdmin: boolean;
+  osName: string;
+  osBuild: number;
+  osDisplayVersion: string;
+  osEdition: string;
+  isHome: boolean;
+  legacy: boolean;
+  strategy: string;
+  strategyLabel: string;
+  autoRenew: boolean;
+  paused: boolean;
+  farFuture: boolean;
+  needsRenew: boolean;
+  pauseExpiry: string | null;
+  targetDate: string;
+  policyNoAutoUpdate: boolean;
+  policyApplicable: boolean;
+  uxKey: string;
+  policyKey: string;
+  registry: WinUpdateRegistry;
+}
+
 export interface UpdateLatest {
   version: string;
   versionCode: number;
@@ -422,7 +516,6 @@ export interface UpdateCheckResult {
   currentVersionCode: number;
   latest: UpdateLatest;
   hasUpdate: boolean;
-  feedUrl: string;
 }
 
 export interface ToastItem {

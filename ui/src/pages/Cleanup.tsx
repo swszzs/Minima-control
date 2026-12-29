@@ -116,7 +116,7 @@ export default function Cleanup({ ctx }: { ctx: AppCtx }) {
       confirmLabel: '应用推荐设置',
     });
     if (!ok) return;
-    const saved = await ctx.updateSettings({ autoMaintenance: true, maintenanceIntervalMin: 60 });
+    const saved = await ctx.updateSettings({ autoMaintenance: true, maintenanceIntervalMin: 60, cleanupCategories: recIds });
     setSelected(recIds);
     if (saved) ctx.toast('success', '清理推荐设置已应用', `自动维护已开启，已勾选 ${recIds.length} 个推荐类别`);
   };

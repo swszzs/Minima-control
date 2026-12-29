@@ -94,7 +94,11 @@ pub fn is_self_item(item: &StartupItem) -> bool {
     matches!(item.kind.as_str(), "run" | "startupFolder") && is_self_startup(&item.name, &item.command)
 }
 
-fn list_run_items(out: &mut Vec<StartupItem>) {
+fn is_run_once_subkey(subkey: &str) -> bool {
+    subkey.to_ascii_lowercase().contains("\\runonce")
+}
+
+fn list_run_items(state: &AppState, out: &mut Vec<StartupItem>) {
     for (root_s, subkey, label, kind) in RUN_KEYS {
         let Some(root) = RegRoot::parse(root_s) else { continue };
         let needs_admin = *root_s == "HKLM";
@@ -140,6 +144,43 @@ fn list_run_items(out: &mut Vec<StartupItem>) {
                 needs_admin,
             });
         }
+    }
+    // RunOnce 项禁用时会被移除并备份，这里把仍处于禁用状态的项补回列表以便随时恢复
+    #[derive(serde::Deserialize)]
+    struct RunOnceBackup {
+        root: String,
+        subkey: String,
+        name: String,
+        value: RegValue,
+    }
+    for change in state.db.list_unrestored() {
+        if change.kind != "run_once_remove" {
+            continue;
+        }
+        let Ok(data) = serde_json::from_value::<RunOnceBackup>(change.before.clone()) else { continue };
+        let id = format!("run|{}|{}|{}", data.root, data.subkey, data.name);
+        if out.iter().any(|i| i.id == id) {
+            continue;
+        }
+        let command = data.value.as_str().unwrap_or("").to_string();
+        let (risk, can_toggle, _) = risk_for_run(&data.name, &command);
+        let label = RUN_KEYS
+            .iter()
+            .find(|(r, s, _, _)| *r == data.root && *s == data.subkey)
+            .map(|(_, _, l, _)| *l)
+            .unwrap_or("RunOnce");
+        out.push(StartupItem {
+            id,
+            name: data.name.clone(),
+            command,
+            location: label.to_string(),
+            kind: "run".into(),
+            enabled: false,
+            can_toggle,
+            risk,
+            desc: "RunOnce 启动项已移除并保留备份，恢复后会重新在下次登录时执行".into(),
+            needs_admin: data.root == "HKLM",
+        });
     }
 }
 
@@ -294,7 +335,7 @@ fn list_other_entries(out: &mut Vec<StartupItem>) {
 
 pub fn list_startup(state: &AppState) -> Vec<StartupItem> {
     let mut out = Vec::new();
-    list_run_items(&mut out);
+    list_run_items(state, &mut out);
     list_startup_folders(state, &mut out);
     list_uwp_tasks(&mut out);
     list_other_entries(&mut out);
@@ -436,6 +477,25 @@ fn toggle_run(state: &AppState, id: &str, enabled: bool) -> Result<(), String> {
     }
     let disabled_name = format!("{}{}", DISABLED_PREFIX, name);
     let legacy_name = format!("{}{}", LEGACY_DISABLED_PREFIX, name);
+    // RunOnce 项无论值名如何，登录时都会被系统执行，因此禁用必须真正移除并写入备份
+    if is_run_once_subkey(subkey) {
+        let target = winreg::target_string(root, subkey, name);
+        if !enabled {
+            let Some(value) = winreg::get(root, subkey, name) else {
+                return Err("启动项不存在或已被移除".into());
+            };
+            winreg::delete_value(root, subkey, name)?;
+            let before = json!({ "root": root.prefix(), "subkey": subkey, "name": name, "value": value });
+            state.db.add_change("run_once_remove", &target, &format!("禁用 RunOnce 启动项：{name}"), &before, &json!(null))?;
+            return Ok(());
+        }
+        let Some(change) = state.db.find_latest_change("run_once_remove", &target) else {
+            return Err("未找到被禁用的 RunOnce 启动项备份".into());
+        };
+        restore_change_inner(state, &change)?;
+        let _ = state.db.mark_restored(change.id);
+        return Ok(());
+    }
     if !enabled {
         let Some(value) = winreg::get(root, subkey, name) else {
             return Err("启动项不存在或已被移除".into());

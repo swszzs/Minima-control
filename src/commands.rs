@@ -76,15 +76,122 @@ fn compute_health_uncached(state: &AppState) -> Value {
 
 fn rules_payload(state: &AppState) -> Value {
     let rules = state.rules.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let dir = crate::rules::rules_dir();
+    let game_exists = dir.join(crate::rules::GAME_FILE).is_file();
+    let apps_exists = dir.join(crate::rules::APPS_FILE).is_file();
+    let services_exists = dir.join(crate::rules::SERVICES_FILE).is_file();
+    let custom_games = rules.games.games.iter().filter(|g| g.custom).count();
+    let last_sync_at = state
+        .db
+        .get_setting("rules_last_sync_at")
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
     json!({
         "games": rules.games.games,
         "version": rules.games.version,
         "updated": rules.games.updated,
         "note": rules.games.note,
-        "rulesDir": crate::rules::rules_dir().to_string_lossy(),
+        "rulesDir": dir.to_string_lossy(),
         "appsCount": rules.apps.catalog.len(),
         "servicesWhitelist": rules.services.whitelist.len(),
+        "gamesVersion": rules.games.version,
+        "gamesUpdated": rules.games.updated,
+        "gamesCount": rules.games.games.len(),
+        "customGames": custom_games,
+        "appsVersion": rules.apps.version,
+        "appsUpdated": rules.apps.updated,
+        "appsNote": rules.apps.note,
+        "servicesVersion": rules.services.version,
+        "servicesUpdated": rules.services.updated,
+        "servicesNote": rules.services.note,
+        "servicesKnown": rules.services.known.len(),
+        "allDownloaded": game_exists && apps_exists && services_exists,
+        "lastSyncAt": last_sync_at,
+        "files": {
+            "game": {
+                "file": crate::rules::GAME_FILE,
+                "label": "游戏识别规则",
+                "exists": game_exists,
+                "version": rules.games.version,
+                "updated": rules.games.updated,
+                "count": rules.games.games.len(),
+                "customCount": custom_games,
+            },
+            "apps": {
+                "file": crate::rules::APPS_FILE,
+                "label": "应用目录规则",
+                "exists": apps_exists,
+                "version": rules.apps.version,
+                "updated": rules.apps.updated,
+                "count": rules.apps.catalog.len(),
+            },
+            "services": {
+                "file": crate::rules::SERVICES_FILE,
+                "label": "服务白名单规则",
+                "exists": services_exists,
+                "version": rules.services.version,
+                "updated": rules.services.updated,
+                "count": rules.services.whitelist.len(),
+                "knownCount": rules.services.known.len(),
+            },
+        },
     })
+}
+
+/// 同步云端规则：manual=false 时用于启动后/后台自动检查（失败静默保留本地规则）；
+/// manual=true 时由设置页手动触发，可指定单个文件或同步全部三个文件。
+fn check_rules_update(state: &Arc<AppState>, proxy: &Emit, manual: bool, only: Option<&str>) -> Result<Value, String> {
+    let had_any = crate::rules::any_rule_downloaded();
+    let report = crate::rules::sync_rules(only)?;
+    let any_success = report.results.iter().any(|r| r.status != "error");
+    if any_success {
+        let _ = state.db.put_setting("rules_last_sync_at", &now_secs().to_string());
+    }
+    if report.changed {
+        state.reload_rules();
+        let delta = crate::processes::reconcile(state);
+        emit(proxy, "processes", &serde_json::to_value(delta).unwrap_or(Value::Null));
+        crate::game::evaluate_foreground(state, proxy);
+        emit(proxy, "library", &rules_payload(state));
+        state.invalidate_health();
+        emit(proxy, "health", &compute_health(state));
+        let parts: Vec<String> = report
+            .results
+            .iter()
+            .filter(|r| r.status == "updated")
+            .map(|r| format!("{} v{}（{} 条）", r.file, r.version, r.count))
+            .collect();
+        let action = if !had_any { "已自动下载云端规则" } else { "规则已同步更新" };
+        log_emit(state, proxy, "success", "rules", &format!("{action}：{}", parts.join("、")));
+        if !report.errors.is_empty() {
+            log_emit(state, proxy, "warn", "rules", &format!("部分规则同步失败：{}", report.errors.join("；")));
+        }
+    } else if report.errors.is_empty() {
+        if manual {
+            let parts: Vec<String> = report
+                .results
+                .iter()
+                .map(|r| format!("{} v{}", r.file, r.version))
+                .collect();
+            log_emit(state, proxy, "info", "rules", &format!("规则已是最新：{}", parts.join(" / ")));
+        }
+    } else if manual {
+        log_emit(state, proxy, "warn", "rules", &format!("同步云端规则失败：{}", report.errors.join("；")));
+    }
+    if manual && !any_success {
+        return Err(report.errors.join("；"));
+    }
+    let library = rules_payload(state);
+    let version = state.rules.read().map(|r| r.games.version).unwrap_or(0);
+    Ok(json!({
+        "updated": report.changed,
+        "version": version,
+        "library": library,
+        "results": report.results,
+        "updatedFiles": report.updated_files,
+        "failedFiles": report.failed_files,
+        "errors": report.errors,
+    }))
 }
 
 fn process_summary(state: &AppState) -> Value {
@@ -258,14 +365,41 @@ fn apply_recommended_startup(state: &Arc<AppState>, proxy: &Emit) -> Result<Valu
 }
 
 fn recommended_settings(state: &AppState) -> Settings {
+    let defaults = Settings::default();
     let mut s = state.settings_snapshot();
-    s.modules = crate::core::Modules::default();
+    // 一键推荐：显式开启所有推荐开关；自动更新、静音通知、关闭全屏优化等非推荐项保持原状态/关闭
+    s.modules = crate::core::Modules {
+        monitor: true,
+        game: true,
+        startup: true,
+        cleanup: true,
+        debloat: true,
+        gpu: true,
+        memory: true,
+        network: true,
+        winupdate: true,
+    };
     s.auto_start = true;
     s.auto_game_mode = true;
     s.background_ecoqos = true;
     s.confirm_dangerous = true;
-    s.game = crate::core::GameStrategy::default();
-    s.cleanup_categories = Settings::default().cleanup_categories;
+    s.overlay = crate::core::OverlayConfig { enabled: true, ..crate::core::OverlayConfig::default() };
+    s.auto_maintenance = true;
+    s.maintenance_interval_min = 60;
+    s.auto_memory_clean = true;
+    s.memory_clean_threshold = defaults.memory_clean_threshold;
+    s.memory_clean_interval_min = defaults.memory_clean_interval_min;
+    s.memory_clean_methods = crate::memory::DEFAULT_MEMORY_METHODS.iter().map(|x| x.to_string()).collect();
+    s.game = crate::core::GameStrategy {
+        ecoqos_background: true,
+        high_perf_power: true,
+        pause_maintenance: true,
+        mute_notifications: false,
+        gpu_preference: true,
+        disable_fso: false,
+        boost_foreground: true,
+    };
+    s.cleanup_categories = defaults.cleanup_categories;
     s.recommended_applied_at = now_secs();
     s
 }
@@ -389,10 +523,7 @@ pub fn handle_command(state: &Arc<AppState>, proxy: &Emit, cmd: &str, args: &Val
             if !exe.ends_with(".exe") || exe.len() < 5 {
                 return Err("进程名需以 .exe 结尾，例如 mygame.exe".into());
             }
-            let dir = crate::rules::rules_dir();
-            let path = dir.join("games.json");
-            let text = std::fs::read_to_string(&path).map_err(|e| format!("无法读取游戏规则: {e}"))?;
-            let mut rules: crate::rules::GamesRules = serde_json::from_str(&text).map_err(|e| format!("游戏规则解析失败: {e}"))?;
+            let mut rules = crate::rules::load_games_for_edit()?;
             if let Some(existing) = rules.games.iter_mut().find(|g| g.exe.eq_ignore_ascii_case(&exe)) {
                 if existing.custom {
                     existing.name = name.clone();
@@ -403,25 +534,20 @@ pub fn handle_command(state: &Arc<AppState>, proxy: &Emit, cmd: &str, args: &Val
             } else {
                 rules.games.push(crate::rules::GameRule { exe, name: name.clone(), short: name.clone(), genre: "自定义".into(), publisher: "用户添加".into(), custom: true });
             }
-            let pretty = serde_json::to_string_pretty(&rules).map_err(|e| e.to_string())?;
-            crate::util::atomic_write(&path, pretty.as_bytes()).map_err(|e| format!("写入规则失败: {e}"))?;
+            crate::rules::write_games_rules(&rules)?;
             state.reload_rules();
             log_emit(state, proxy, "info", "game", &format!("已添加自定义游戏规则：{name}"));
             Ok(rules_payload(state))
         }
         "game.removeCustom" => {
             let exe = arg_str("exe").ok_or_else(|| "缺少进程名".to_string())?;
-            let dir = crate::rules::rules_dir();
-            let path = dir.join("games.json");
-            let text = std::fs::read_to_string(&path).map_err(|e| format!("无法读取游戏规则: {e}"))?;
-            let mut rules: crate::rules::GamesRules = serde_json::from_str(&text).map_err(|e| format!("游戏规则解析失败: {e}"))?;
+            let mut rules = crate::rules::load_games_for_edit()?;
             let before = rules.games.len();
             rules.games.retain(|g| !(g.custom && g.exe.eq_ignore_ascii_case(&exe)));
             if rules.games.len() == before {
                 return Err("未找到该自定义游戏".into());
             }
-            let pretty = serde_json::to_string_pretty(&rules).map_err(|e| e.to_string())?;
-            crate::util::atomic_write(&path, pretty.as_bytes()).map_err(|e| format!("写入规则失败: {e}"))?;
+            crate::rules::write_games_rules(&rules)?;
             state.reload_rules();
             Ok(rules_payload(state))
         }
@@ -435,6 +561,7 @@ pub fn handle_command(state: &Arc<AppState>, proxy: &Emit, cmd: &str, args: &Val
             log_emit(state, proxy, "info", "rules", "已重新加载规则并重新评估场景");
             Ok(json!({ "library": rules_payload(state), "delta": delta }))
         }
+        "rules.checkUpdate" | "rules.sync" => check_rules_update(state, proxy, true, arg_str("file").as_deref()),
         "startup.list" => {
             let items = crate::startup::list_all(state);
             let startup_enabled = items
@@ -510,10 +637,22 @@ pub fn handle_command(state: &Arc<AppState>, proxy: &Emit, cmd: &str, args: &Val
         }
         "memory.info" => Ok(crate::memory::info(state)),
         "memory.boost" => {
-            let trim = arg_bool("trimWorkingSets", true);
-            let purge = arg_bool("purgeStandby", false);
-            let result = crate::memory::boost(state, trim, purge)?;
-            log_emit(state, proxy, "success", "memory", &format!("内存加速完成：释放约 {:.0} MB，回收 {} 个后台进程工作集{}", result.get("freedMb").and_then(|v| v.as_f64()).unwrap_or(0.0), result.get("trimmed").and_then(|v| v.as_u64()).unwrap_or(0), if result.get("standbyPurged").and_then(|v| v.as_bool()).unwrap_or(false) { "，已清空待机列表" } else { "" }));
+            let opts = crate::memory::BoostOptions {
+                trim_working_sets: arg_bool("trimWorkingSets", true),
+                empty_working_sets: arg_bool("emptyWorkingSets", false),
+                empty_file_cache: arg_bool("emptyFileCache", false),
+                flush_modified: arg_bool("flushModified", false),
+                purge_low_priority: arg_bool("purgeLowPriority", false),
+                purge_standby: arg_bool("purgeStandby", false),
+            };
+            let result = crate::memory::boost(state, &opts)?;
+            let now = now_ms();
+            state.last_memory_clean.store(now, Ordering::Relaxed);
+            let mut s = state.settings_snapshot();
+            s.last_memory_clean = now / 1000;
+            state.save_settings(&s);
+            let ok_count = result.get("methods").and_then(|v| v.as_array()).map(|a| a.iter().filter(|m| m.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)).count()).unwrap_or(0);
+            log_emit(state, proxy, "success", "memory", &format!("内存加速完成：释放约 {:.0} MB，完成 {} 项清理（回收 {} 个后台进程工作集{}）", result.get("freedMb").and_then(|v| v.as_f64()).unwrap_or(0.0), ok_count, result.get("trimmed").and_then(|v| v.as_u64()).unwrap_or(0), if result.get("standbyPurged").and_then(|v| v.as_bool()).unwrap_or(false) { "，已清空待机列表" } else { "" }));
             Ok(result)
         }
         "network.info" => Ok(crate::network::info(state)),
@@ -548,13 +687,39 @@ pub fn handle_command(state: &Arc<AppState>, proxy: &Emit, cmd: &str, args: &Val
             log_emit(state, proxy, "info", "network", &format!("{}：{}", if enabled { "启用" } else { "关闭" }, id));
             Ok(info)
         }
+        "winupdate.info" => Ok(crate::winupdate::info(state)),
+        "winupdate.pause" => {
+            let info = crate::winupdate::pause(state)?;
+            log_emit(state, proxy, "success", "winupdate", "已暂停 Windows 更新至 9999-12-31，并启用启动时与每小时自动续期");
+            emit(proxy, "winupdate", &info);
+            Ok(info)
+        }
+        "winupdate.resume" => {
+            let info = crate::winupdate::resume(state)?;
+            log_emit(state, proxy, "info", "winupdate", "已恢复 Windows 更新（清除暂停日期、最大暂停天数与兼容策略）");
+            emit(proxy, "winupdate", &info);
+            Ok(info)
+        }
         "settings.get" => Ok(serde_json::to_value(state.settings_snapshot()).unwrap_or(Value::Null)),
         "settings.update" => {
             let before = state.settings_snapshot();
             let mut base = serde_json::to_value(&before).map_err(|e| e.to_string())?;
             merge_json(&mut base, args);
             let mut next: Settings = serde_json::from_value(base).map_err(|e| format!("设置数据无效: {e}"))?;
+            // Windows 更新暂停只能通过「更新管理」页专用命令修改，避免普通设置更新绕过注册表写入
+            next.windows_update_paused = before.windows_update_paused;
             next.clamp();
+            // 首次开启自动内存清理/自动维护时从当前时刻开始计时，避免因历史时间戳为 0 而立即触发
+            if !before.auto_memory_clean && next.auto_memory_clean {
+                let now = now_ms();
+                state.last_memory_clean.store(now, Ordering::Relaxed);
+                next.last_memory_clean = now / 1000;
+            }
+            if !before.auto_maintenance && next.auto_maintenance {
+                let now = now_ms();
+                state.last_maintenance.store(now, Ordering::Relaxed);
+                next.last_maintenance = now / 1000;
+            }
             state.save_settings(&next);
             if before.auto_start != next.auto_start {
                 if let Err(e) = apply_autostart(next.auto_start) {
@@ -613,7 +778,17 @@ pub fn handle_command(state: &Arc<AppState>, proxy: &Emit, cmd: &str, args: &Val
             Ok(json!({ "overlay": next.overlay }))
         }
         "settings.applyRecommended" => {
+            let before = state.settings_snapshot();
             let mut next = recommended_settings(state);
+            let now = now_ms();
+            if !before.auto_maintenance && next.auto_maintenance {
+                state.last_maintenance.store(now, Ordering::Relaxed);
+                next.last_maintenance = now / 1000;
+            }
+            if !before.auto_memory_clean && next.auto_memory_clean {
+                state.last_memory_clean.store(now, Ordering::Relaxed);
+                next.last_memory_clean = now / 1000;
+            }
             state.save_settings(&next);
             if let Err(e) = apply_autostart(next.auto_start) {
                 log_emit(state, proxy, "warn", "settings", &format!("设置开机自启失败: {e}"));
@@ -721,7 +896,7 @@ pub fn on_startup(state: &Arc<AppState>, proxy: &Emit) {
             let _ = std::fs::remove_file(data_dir.join(name));
         }
     }
-    state.db.prune_changes(30 * 24 * 3600);
+    state.db.prune_changes(7 * 24 * 3600);
     // 上次自动更新若替换失败或回滚，启动时把原因写入日志并清理标记
     let marker = data_dir.join("updates").join("update_failed.txt");
     if let Ok(text) = std::fs::read_to_string(&marker) {
@@ -731,7 +906,7 @@ pub fn on_startup(state: &Arc<AppState>, proxy: &Emit) {
         }
         let _ = std::fs::remove_file(&marker);
     }
-    // 默认/已开启开机自启时，启动时同步当前程序路径到 HKCU Run，确保升级或移动后路径仍正确
+    // 已开启开机自启时，启动时同步当前程序路径，确保升级或移动后路径仍正确
     if settings.auto_start {
         if let Err(e) = apply_autostart(true) {
             log_emit(state, proxy, "warn", "settings", &format!("设置开机自启失败: {e}"));
@@ -750,6 +925,19 @@ pub fn on_startup(state: &Arc<AppState>, proxy: &Emit) {
         let (_count, delta) = crate::processes::apply_background_eco(state, true);
         emit(proxy, "processes", &serde_json::to_value(delta).unwrap_or(Value::Null));
     }
+    // Windows 更新暂停自动续期：启动时立即检查一次，防止系统重置或缩短暂停日期
+    if settings.windows_update_paused {
+        state.last_win_update_check.store(now_ms(), Ordering::Relaxed);
+        match crate::winupdate::auto_renew(state) {
+            Ok(true) => {
+                let info = crate::winupdate::info(state);
+                log_emit(state, proxy, "success", "winupdate", "Windows 更新暂停已自动续期至 9999-12-31");
+                emit(proxy, "winupdate", &info);
+            }
+            Ok(false) => {}
+            Err(e) => log_emit(state, proxy, "warn", "winupdate", &format!("Windows 更新暂停自动续期失败：{e}")),
+        }
+    }
     crate::game::evaluate_foreground(state, proxy);
     log_emit(state, proxy, "info", "app", &format!("Minima 控制台 v{} 已启动{}", state.caps.app_version, if is_admin() { "（管理员）" } else { "（标准权限）" }));
 }
@@ -760,6 +948,29 @@ pub fn on_tick(state: &Arc<AppState>, proxy: &Emit) {
         return;
     }
     let now = now_ms();
+    // 0) 云端规则自动检查：启动后立即检查一次；规则未下载完整时每 5 分钟重试，完整后每 6 小时检查一次
+    let last_rules_check = state.last_rules_check.load(Ordering::Relaxed);
+    let rules_due = if last_rules_check == 0 || now.saturating_sub(last_rules_check) >= 6 * 3600 * 1000 {
+        true
+    } else if now.saturating_sub(last_rules_check) >= 5 * 60 * 1000 {
+        !crate::rules::all_rules_downloaded()
+    } else {
+        false
+    };
+    if rules_due && !state.rules_check_running.swap(true, Ordering::SeqCst) {
+        state.last_rules_check.store(now, Ordering::Relaxed);
+        let st = state.clone();
+        let em = proxy.clone();
+        let spawned = std::thread::Builder::new()
+            .name("minima-rules-update".into())
+            .spawn(move || {
+                let _ = check_rules_update(&st, &em, false, None);
+                st.rules_check_running.store(false, Ordering::SeqCst);
+            });
+        if spawned.is_err() {
+            state.rules_check_running.store(false, Ordering::SeqCst);
+        }
+    }
     // 1) 规则文件变更（轻量读取，仅文件指纹变化时重载并重评估）
     if state.update_rules_if_changed() {
         let delta = crate::processes::reconcile(state);
@@ -794,7 +1005,7 @@ pub fn on_tick(state: &Arc<AppState>, proxy: &Emit) {
             }
         }
     }
-    // 5) 自动维护（默认关闭；游戏模式下暂停）
+    // 5) 自动维护（默认推荐开启；游戏模式下暂停）
     let settings = state.settings_snapshot();
     if settings.auto_maintenance && settings.modules.cleanup && !settings.cleanup_categories.is_empty() {
         let game_active = state.scene.lock().map(|s| s.game_mode).unwrap_or(false);
@@ -825,6 +1036,57 @@ pub fn on_tick(state: &Arc<AppState>, proxy: &Emit) {
             if spawned.is_err() {
                 state.maintenance_running.store(false, Ordering::SeqCst);
             }
+        }
+    }
+    // 6) 自动内存清理（Mem Reduct 自动模式；默认推荐开启，游戏模式下暂停）
+    if settings.auto_memory_clean && settings.modules.memory && !settings.memory_clean_methods.is_empty() {
+        let game_active = state.scene.lock().map(|s| s.game_mode).unwrap_or(false);
+        if !game_active {
+            let last_m = state.last_memory_clean.load(Ordering::Relaxed);
+            let percent = state.metrics.lock().map(|m| m.mem_percent).unwrap_or(0.0);
+            if let Some(trigger) = crate::memory::auto_clean_trigger(&settings, now, last_m, percent) {
+                if !state.memory_clean_running.swap(true, Ordering::SeqCst) {
+                    state.last_memory_clean.store(now, Ordering::Relaxed);
+                    let mut s = settings.clone();
+                    s.last_memory_clean = now / 1000;
+                    state.save_settings(&s);
+                    let st = state.clone();
+                    let em = proxy.clone();
+                    let opts = crate::memory::BoostOptions::from_keys(&settings.memory_clean_methods);
+                    let spawned = std::thread::Builder::new()
+                        .name("minima-memory-clean".into())
+                        .spawn(move || {
+                            match crate::memory::boost(&st, &opts) {
+                                Ok(result) => {
+                                    let freed = result.get("freedMb").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                    let ok_count = result.get("methods").and_then(|v| v.as_array()).map(|a| a.iter().filter(|m| m.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)).count()).unwrap_or(0);
+                                    log_emit(&st, &em, "success", "memory", &format!("自动内存清理完成（{trigger}）：释放约 {freed:.0} MB，完成 {ok_count} 项清理"));
+                                    emit(&em, "memory.autoClean", &json!({ "ts": now, "freedMb": freed, "trigger": trigger, "result": result }));
+                                }
+                                Err(e) => log_emit(&st, &em, "warn", "memory", &format!("自动内存清理跳过（{trigger}）：{e}")),
+                            }
+                            st.memory_clean_running.store(false, Ordering::SeqCst);
+                        });
+                    if spawned.is_err() {
+                        state.memory_clean_running.store(false, Ordering::SeqCst);
+                    }
+                }
+            }
+        }
+    }
+    // 7) Windows 更新暂停自动续期：每小时检查一次，系统若重置/缩短暂停日期则写回 9999-12-31
+    if settings.windows_update_paused
+        && now.saturating_sub(state.last_win_update_check.load(Ordering::Relaxed)) >= 3600 * 1000
+    {
+        state.last_win_update_check.store(now, Ordering::Relaxed);
+        match crate::winupdate::auto_renew(state) {
+            Ok(true) => {
+                let info = crate::winupdate::info(state);
+                log_emit(state, proxy, "success", "winupdate", "Windows 更新暂停已自动续期至 9999-12-31");
+                emit(proxy, "winupdate", &info);
+            }
+            Ok(false) => {}
+            Err(e) => log_emit(state, proxy, "warn", "winupdate", &format!("Windows 更新暂停自动续期失败：{e}")),
         }
     }
 }

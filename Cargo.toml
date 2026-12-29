@@ -1,12 +1,11 @@
 [package]
 name = "minima-control"
-version = "0.1.11"
+version = "0.1.17"
 edition = "2021"
 description = "Minima 控制台 - Windows 11 性能与系统优化工具"
 build = "build.rs"
 license = "MIT"
 repository = "https://github.com/swszzs/Minima-control"
-homepage = "https://mnm.swszz.cn/index.html"
 readme = "README.md"
 authors = ["swszzs"]
 keywords = ["windows11", "performance", "optimizer", "tauri", "wry"]
@@ -34,6 +33,7 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_SystemInformation",
   "Win32_System_SystemServices",
   "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
   "Win32_System_Registry",
   "Win32_System_RemoteDesktop",
   "Win32_System_Services",

@@ -49,6 +49,92 @@ pub struct GameSession {
     pub auto_detected: bool,
 }
 
+/// 游戏会话记录保留上限与保留天数
+const GAME_SESSION_LIMIT: i64 = 100;
+const GAME_SESSION_RETENTION_SECS: u64 = 90 * 24 * 3600;
+/// 日志仅保留最近 7 天且最多 300 条
+const LOG_LIMIT: i64 = 300;
+const LOG_RETENTION_SECS: u64 = 7 * 24 * 3600;
+/// 已还原的备份记录保留最近 7 天且最多 200 条
+const RESTORED_CHANGE_LIMIT: i64 = 200;
+const RESTORED_CHANGE_RETENTION_SECS: u64 = 7 * 24 * 3600;
+
+fn prune_logs_conn(conn: &Connection) {
+    let cutoff = now_secs().saturating_sub(LOG_RETENTION_SECS) as i64;
+    let _ = conn.execute("DELETE FROM logs WHERE ts < ?1", params![cutoff]);
+    let _ = conn.execute(
+        "DELETE FROM logs WHERE id NOT IN (SELECT id FROM logs ORDER BY id DESC LIMIT ?1)",
+        params![LOG_LIMIT],
+    );
+}
+
+fn prune_game_sessions_conn(conn: &Connection) {
+    let cutoff = now_secs().saturating_sub(GAME_SESSION_RETENTION_SECS) as i64;
+    let _ = conn.execute("DELETE FROM game_sessions WHERE started_at < ?1", params![cutoff]);
+    let _ = conn.execute(
+        "DELETE FROM game_sessions WHERE id NOT IN (SELECT id FROM game_sessions ORDER BY id DESC LIMIT ?1)",
+        params![GAME_SESSION_LIMIT],
+    );
+}
+
+fn prune_restored_changes_conn(conn: &Connection, keep_secs: u64) {
+    let cutoff = now_secs().saturating_sub(keep_secs) as i64;
+    let _ = conn.execute("DELETE FROM changes WHERE restored = 1 AND ts < ?1", params![cutoff]);
+    let _ = conn.execute(
+        "DELETE FROM changes WHERE restored = 1 AND id NOT IN (SELECT id FROM changes WHERE restored = 1 ORDER BY id DESC LIMIT ?1)",
+        params![RESTORED_CHANGE_LIMIT],
+    );
+}
+
+fn init_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS changes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            target TEXT NOT NULL,
+            label TEXT NOT NULL,
+            before TEXT NOT NULL,
+            after TEXT NOT NULL,
+            restored INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE INDEX IF NOT EXISTS idx_changes_target ON changes(kind, target, restored);
+         CREATE TABLE IF NOT EXISTS logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts INTEGER NOT NULL,
+            level TEXT NOT NULL,
+            module TEXT NOT NULL,
+            message TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS game_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            game TEXT NOT NULL,
+            exe TEXT NOT NULL,
+            started_at INTEGER NOT NULL,
+            ended_at INTEGER NOT NULL,
+            duration_sec INTEGER NOT NULL,
+            avg_cpu REAL NOT NULL,
+            avg_gpu REAL NOT NULL,
+            max_cpu REAL NOT NULL,
+            max_gpu REAL NOT NULL,
+            max_temp REAL NOT NULL,
+            power_w REAL NOT NULL,
+            stutters INTEGER NOT NULL,
+            samples INTEGER NOT NULL,
+            auto_detected INTEGER NOT NULL DEFAULT 1
+         );",
+    )
+    .map_err(|e| format!("初始化数据库失败: {e}"))?;
+    // 启动时清理过期日志、过期游戏会话与过期还原记录，避免数据库无限增长
+    prune_logs_conn(conn);
+    prune_game_sessions_conn(conn);
+    prune_restored_changes_conn(conn, RESTORED_CHANGE_RETENTION_SECS);
+    Ok(())
+}
+
 pub struct Db {
     conn: Mutex<Connection>,
 }
@@ -62,47 +148,7 @@ impl Db {
             let _ = std::fs::copy(&legacy, &path);
         }
         let conn = Connection::open(&path).map_err(|e| format!("无法打开数据库: {e}"))?;
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS changes (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ts INTEGER NOT NULL,
-                kind TEXT NOT NULL,
-                target TEXT NOT NULL,
-                label TEXT NOT NULL,
-                before TEXT NOT NULL,
-                after TEXT NOT NULL,
-                restored INTEGER NOT NULL DEFAULT 0
-             );
-             CREATE INDEX IF NOT EXISTS idx_changes_target ON changes(kind, target, restored);
-             CREATE TABLE IF NOT EXISTS logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ts INTEGER NOT NULL,
-                level TEXT NOT NULL,
-                module TEXT NOT NULL,
-                message TEXT NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS game_sessions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                game TEXT NOT NULL,
-                exe TEXT NOT NULL,
-                started_at INTEGER NOT NULL,
-                ended_at INTEGER NOT NULL,
-                duration_sec INTEGER NOT NULL,
-                avg_cpu REAL NOT NULL,
-                avg_gpu REAL NOT NULL,
-                max_cpu REAL NOT NULL,
-                max_gpu REAL NOT NULL,
-                max_temp REAL NOT NULL,
-                power_w REAL NOT NULL,
-                stutters INTEGER NOT NULL,
-                samples INTEGER NOT NULL,
-                auto_detected INTEGER NOT NULL DEFAULT 1
-             );",
-        )
-        .map_err(|e| format!("初始化数据库失败: {e}"))?;
+        init_schema(&conn)?;
         // 启动时收缩 WAL 文件，避免长期运行后 -wal 无限增长
         let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         Ok(Db { conn: Mutex::new(conn) })
@@ -111,8 +157,7 @@ impl Db {
     /// 清理超过保留期的已还原备份记录，避免 changes 表只增不减
     pub fn prune_changes(&self, keep_secs: u64) {
         let Ok(conn) = self.conn.lock() else { return };
-        let cutoff = now_secs().saturating_sub(keep_secs) as i64;
-        let _ = conn.execute("DELETE FROM changes WHERE restored = 1 AND ts < ?1", params![cutoff]);
+        prune_restored_changes_conn(&conn, keep_secs);
     }
 
     pub fn get_setting(&self, key: &str) -> Option<String> {
@@ -231,7 +276,7 @@ impl Db {
                 params![ts as i64, level, module, message],
             );
             let id = conn.last_insert_rowid();
-            let _ = conn.execute("DELETE FROM logs WHERE id NOT IN (SELECT id FROM logs ORDER BY id DESC LIMIT 500)", []);
+            prune_logs_conn(&conn);
             return LogEntry { id, ts, level: level.into(), module: module.into(), message: message.into() };
         }
         LogEntry { id: 0, ts, level: level.into(), module: module.into(), message: message.into() }
@@ -268,7 +313,10 @@ impl Db {
             ],
         )
         .map_err(|e| e.to_string())?;
-        Ok(conn.last_insert_rowid())
+        let id = conn.last_insert_rowid();
+        // 游戏会话仅保留最近 90 天且最多 100 条，避免长期使用后数据库无限增长
+        prune_game_sessions_conn(&conn);
+        Ok(id)
     }
 
     pub fn list_game_sessions(&self, limit: usize) -> Vec<GameSession> {
@@ -302,5 +350,62 @@ impl Db {
             Ok(iter) => iter.filter_map(|r| r.ok()).collect(),
             Err(_) => vec![],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mem_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        conn
+    }
+
+    #[test]
+    fn logs_are_pruned_by_days_and_count() {
+        let conn = mem_db();
+        let now = now_secs() as i64;
+        conn.execute(
+            "INSERT INTO logs(ts, level, module, message) VALUES(?1, 'info', 'test', 'old')",
+            params![now - LOG_RETENTION_SECS as i64 - 10],
+        )
+        .unwrap();
+        for i in 0..(LOG_LIMIT + 20) {
+            conn.execute(
+                "INSERT INTO logs(ts, level, module, message) VALUES(?1, 'info', 'test', ?2)",
+                params![now - i, format!("m{i}")],
+            )
+            .unwrap();
+        }
+        prune_logs_conn(&conn);
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM logs", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, LOG_LIMIT);
+        let old: i64 = conn.query_row("SELECT COUNT(*) FROM logs WHERE message = 'old'", [], |r| r.get(0)).unwrap();
+        assert_eq!(old, 0);
+    }
+
+    #[test]
+    fn game_sessions_are_pruned_by_days_and_count() {
+        let conn = mem_db();
+        let now = now_secs() as i64;
+        let insert = |started_at: i64, game: &str| {
+            conn.execute(
+                "INSERT INTO game_sessions(game, exe, started_at, ended_at, duration_sec, avg_cpu, avg_gpu, max_cpu, max_gpu, max_temp, power_w, stutters, samples, auto_detected)
+                 VALUES(?1, 'game.exe', ?2, ?2, 60, 10, 20, 30, 40, 50, 60, 0, 10, 1)",
+                params![game, started_at],
+            )
+            .unwrap();
+        };
+        insert(now - GAME_SESSION_RETENTION_SECS as i64 - 10, "expired");
+        for i in 0..(GAME_SESSION_LIMIT + 5) {
+            insert(now - i, &format!("g{i}"));
+        }
+        prune_game_sessions_conn(&conn);
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM game_sessions", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, GAME_SESSION_LIMIT);
+        let old: i64 = conn.query_row("SELECT COUNT(*) FROM game_sessions WHERE game = 'expired'", [], |r| r.get(0)).unwrap();
+        assert_eq!(old, 0);
     }
 }

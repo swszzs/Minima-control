@@ -17,39 +17,40 @@ import { Panel, PageHead, Spinner, Tag, Toggle } from '../components/ui';
 import { LogoMark } from '../components/Logo';
 import { formatBytes, formatDateTime } from '../format';
 
-const CURRENT_NOTES: string[] = [
-  '安全加固：内置页面启用严格 CSP、导航白名单与 IPC 来源校验，修复系统调用相对路径与提权临时脚本问题',
-  '更新链路：后端重新读取 HTTPS 同域清单并校验收包大小与 SHA-256，不再信任界面传入的地址与哈希；新增启动探活失败自动回滚',
-  '修复清理目录联接（Junction）可能越界删除数据、注册表删除失败被误报成功、游戏模式优先级还原错误等问题',
-  '修复多屏不同缩放比下悬浮窗错位、进程扫描长时间持锁、自动维护阻塞 Worker、规则文件半写入解析失败等问题',
-  '修复窗口小于 1180×740 时界面最小尺寸溢出、启动失败无提示、单实例唤醒依赖窗口标题等问题',
-  '优化前端动效性能与可访问性：移除大面积背景模糊、减少整页重绘动画、支持系统减少动态效果、正文文本可选中，新增页面级错误边界',
-  '修复游戏模式退出后高性能电源方案未还原的问题：原方案持久化保存，关闭策略、退出程序、重启程序或异常退出后都会自动恢复为原电源方案',
-  '修复自建高性能电源方案副本在重复进入游戏时被记录为原方案导致无法恢复的问题；修正拔插电源时强制切回高性能的逻辑',
-  '修复自动更新脚本因缺少 UTF-8 BOM 导致中文解析失败、程序退出但未完成更新的问题（不再陷入更新死循环）',
-  '自动更新成功后会同步更新卸载信息中的版本号，确保安装程序的版本校验准确',
-  '关闭窗口最小化到托盘时不再弹出「已最小化到托盘」提示，静默后台运行',
-  '安装程序覆盖安装前自动结束正在运行的 Minima 进程，避免提示进程正在运行或文件被占用',
-  '安装程序新增版本校验：已安装更高版本时禁止低版本覆盖安装',
-  'DNS 测速与一键推荐改为多轮探测取平均值，综合延迟、抖动与成功率评分，给出明确推荐并标注可用/一般/较慢/不稳定/不可用',
-  '当前 DNS 综合评分与最优接近时保持当前设置，避免每次测速推荐来回跳',
-  '无 IPv6 地址时跳过 IPv6 DNS 探测，不可用服务器提前结束重试，减少测速等待时间',
-  '开机自启动改为最高权限的登录计划任务，重启后自动以管理员权限启动且不再出现 UAC 拦截或降权',
-  '修复启动项与服务「一键推荐设置」可能误禁用 Minima 自身自启动的问题，自身启动项已加入保护',
-  '旧版本写入的当前用户 Run 自启动项会在启动时自动清理并迁移到计划任务，卸载时一并移除',
-  '软件默认开启开机自启动，启动时自动同步当前程序路径到当前用户 Run 键，可在设置页随时关闭',
-  '修复退出游戏模式后 GPU 高性能偏好 / 全屏优化未还原的问题',
-  '修复注册表值枚举失效导致启动项 Run、UWP 任务等列表缺失的问题',
-  '修复设置页物理内存显示 0.0 GB 与注册表含路径值名解析错误',
-  '修复注册表多级子键备份无法还原的问题，一键还原不再漏掉超过 500 条的记录',
-  '性能监控模块关闭后彻底停止采样、FPS 与 nvidia-smi 采集，并隐藏悬浮窗',
-  '网卡识别与 DNS 还原改用系统 IP Helper API，DNS 备份按网卡 GUID 定位并保留未填写的 IPv6 设置',
-  '修复卸载残留（开机自启、用户数据）、自动更新失败无提示与旧更新包堆积',
-  '修复托盘消息在管理员权限下可能被 UIPI 拦截、悬浮窗重绘频繁创建 GDI 对象的问题',
-  '游戏模式默认不再自动写入 GPU 高性能偏好，卡顿统计改用 PresentMon 帧时间判定',
-  '危险操作二次确认开关现已生效；清空待机列表改为默认关闭的高级选项',
-  '新增崩溃日志与更新失败记录，修复并补充多项单元测试',
-];
+/// 各版本内置更新说明：仅展示当前版本自身的内容，不混入历史版本
+const VERSION_NOTES: Record<string, string[]> = {
+  '0.1.17': [
+    '新增「更新管理」页面：支持将 Windows 更新暂停至 9999 年并自动续期，Windows 10 / 旧版 Windows 11 额外写入兼容策略，可一键恢复更新并还原原设置',
+    '「设置还原 → 功能模块」新增「更新管理」开关，默认开启，一键推荐设置同步开启',
+    '规则库改为从云端按文件名下载，安装包不再内置规则；首次启动自动下载 game.json、apps.json、services.json，之后定时检查更新，也支持手动下载单个或全部规则',
+    '「设置还原 → 规则库与本地数据」展示各规则文件的版本、条目数量、更新日期与下载状态，并支持重新加载与打开规则目录',
+    '兼容云端规则新的包装格式与空字段，旧版本地 games.json 自动迁移为 game.json 并保留自定义游戏规则',
+    '首次安装默认开启功能模块、开机自启动与危险操作二次确认，其余开关默认关闭；旧版本用户已保存的开关状态保持不变',
+    '点击「一键推荐设置」后按推荐开启对应开关，未推荐项保持关闭需手动开启',
+  ],
+  '0.1.16': [
+    '首次安装时功能模块、开机自启动与危险操作二次确认默认开启，其余设置开关默认关闭；点击「一键推荐设置」后按推荐开启，未推荐项保持关闭需手动开启',
+    '修复自动清理面板下方空白，使物理内存与自动清理面板高度对齐',
+    '修复性能悬浮窗 FPS 不显示：游戏启动器与前台程序也会被 PresentMon 采集，并修正微信被误判为游戏导致游戏模式卡住的问题',
+    '内存管理新增 Mem Reduct 风格清理：支持工作集、系统文件缓存、低优先级 / 全部待机列表、已修改页面列表，并加入阈值与定时间隔自动清理',
+    '统一侧边栏菜单字数与分组标题，所有入口保持四字显示',
+    '游戏模式页将游戏会话记录压缩并移入「等待游戏启动」下方空白区域，无数据时显示紧凑图标与提示',
+    '内存管理页将自动清理面板移入物理内存下方，消除页面大片空白',
+    '性能监控页将性能悬浮窗与进程能效管理上下互换',
+    '统一软件更新入口与下载链接，移除重复安装按钮，规范更新包地址并支持清单地址回退，修复更新下载 404',
+    'SQLite 日志按数量与天数自动清理：日志保留最近 7 天且最多 300 条，游戏会话保留最近 90 天且最多 100 条',
+  ],
+  '0.1.15': [
+    '修复悬浮窗 FPS 不显示：支持游戏启动器与前台应用帧率采集，并修正微信误判为游戏的问题',
+    '内存管理页面升级为 Mem Reduct 风格，新增 6 种原生清理方式与自动清理',
+  ],
+  '0.1.14': [
+    '移除界面、文档与日志中的私有地址明文展示，内置端点统一编码管理',
+    '游戏识别规则继续从云端自动同步更新，并保留用户自定义规则',
+    '加载旧配置时自动清理可能残留的明文更新源地址',
+    '源码、注释与示例不再出现私有下载或更新地址',
+  ],
+};
 
 export default function Update({ ctx }: { ctx: AppCtx }) {
   const [installing, setInstalling] = useState(false);
@@ -102,7 +103,11 @@ export default function Update({ ctx }: { ctx: AppCtx }) {
   };
 
   const currentVersion = info?.currentVersion || ctx.caps.appVersion;
-  const currentCode = info?.currentVersionCode ?? 20315;
+  const currentCode = info?.currentVersionCode ?? 20321;
+  // 更新源返回的 notes 仅对最新版本有效：仅当最新版本就是当前版本时直接使用，否则回退到内置的当前版本说明
+  const currentNotes = latest && latest.version === currentVersion && latest.notes && latest.notes.length > 0
+    ? latest.notes
+    : VERSION_NOTES[currentVersion] || [];
 
   return (
     <div className="page update-page">
@@ -204,24 +209,26 @@ export default function Update({ ctx }: { ctx: AppCtx }) {
             <div className="update-notes-empty">本次更新包含性能优化、界面改进与问题修复。</div>
           )}
           <div className="update-install-row">
-            <button className="btn btn--primary" onClick={() => void installUpdate()} disabled={busyInstalling}>
-              {busyInstalling ? <Spinner size={14} /> : <Download size={15} />}
-              {autoInstalling ? '正在自动更新…' : installing ? '正在下载并校验…' : '下载并安装'}
-            </button>
             <span className="muted-note">
-              {busyInstalling ? '正在下载更新包并校验 SHA-256，请勿关闭程序…' : '下载完成后会自动校验并重启应用'}
+              {busyInstalling
+                ? '正在下载更新包并校验 SHA-256，请勿关闭程序…'
+                : `点击上方「立即更新到 v${latest.version}」即可下载并安装，所有更新入口使用同一规范下载地址`}
             </span>
           </div>
         </Panel>
       )}
 
       <div className="update-grid">
-        <Panel eyebrow="CURRENT FEATURES" title={`当前版本 v${currentVersion} 功能亮点`}>
-          <ul className="update-notes update-notes--current">
-            {CURRENT_NOTES.map((n, i) => (
-              <li key={i}><CheckCircle2 size={14} /> <span>{n}</span></li>
-            ))}
-          </ul>
+        <Panel eyebrow="CURRENT VERSION" title={`当前版本 v${currentVersion} 更新内容`}>
+          {currentNotes.length > 0 ? (
+            <ul className="update-notes update-notes--current">
+              {currentNotes.map((n, i) => (
+                <li key={i}><CheckCircle2 size={14} /> <span>{n}</span></li>
+              ))}
+            </ul>
+          ) : (
+            <div className="update-notes-empty">当前版本暂无更新说明。</div>
+          )}
         </Panel>
 
         <Panel eyebrow="UPDATE POLICY" title="更新说明">

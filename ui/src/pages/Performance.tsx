@@ -286,6 +286,98 @@ export default function Performance({ ctx }: { ctx: AppCtx }) {
       </div>
 
       <Panel
+        eyebrow="OVERLAY HUD // 点击穿透"
+        title="性能悬浮窗"
+        right={
+          <div className="inline-toggle">
+            <span>{overlay.enabled ? '已显示在桌面' : '未启用'}</span>
+            <Toggle checked={overlay.enabled} onChange={(v) => void ctx.setOverlay({ enabled: v })} />
+          </div>
+        }
+      >
+        <div className="overlay-config">
+          <div className="overlay-preview-wrap">
+            <div className="overlay-preview">
+              <div className="op-accent" />
+              <div className="op-metrics">
+                {overlay.metrics.map((id) => {
+                  const m = OVERLAY_METRICS.find((x) => x.id === id);
+                  let val = '';
+                  let pctVal: number | null = null;
+                  if (id === 'cpu') { val = `${metrics.cpuUsage.toFixed(0)}%`; pctVal = metrics.cpuUsage; }
+                  else if (id === 'gpu') { val = `${metrics.gpuUsage.toFixed(0)}%`; pctVal = metrics.gpuUsage; }
+                  else if (id === 'ram') { val = `${metrics.memPercent.toFixed(0)}%`; pctVal = metrics.memPercent; }
+                  else if (id === 'fps') { val = metrics.fps != null ? `${Math.round(metrics.fps)}` : '--'; pctVal = metrics.fps != null ? (metrics.fps / 144) * 100 : null; }
+                  else if (id === 'temp') { val = metrics.tempC != null ? `${Math.round(metrics.tempC)}°C` : '--'; pctVal = metrics.tempC != null ? metrics.tempC / 100 * 100 : null; }
+                  else if (id === 'power' || id === 'gpupower') { val = metrics.gpuPowerW != null ? `${metrics.gpuPowerW.toFixed(0)}W` : '--'; pctVal = metrics.gpuPowerW != null ? (metrics.gpuPowerW / 175) * 100 : null; }
+                  else if (id === 'cpupower') { val = metrics.cpuPowerW != null ? `≈${metrics.cpuPowerW.toFixed(0)}W` : '--'; pctVal = metrics.cpuPowerW != null ? (metrics.cpuPowerW / 100) * 100 : null; }
+                  else if (id === 'net') { val = `${formatKbps(metrics.netDownKbps).value}${formatKbps(metrics.netDownKbps).unit}`; }
+                  else if (id === 'loss') { val = metrics.netLossPct != null ? `${metrics.netLossPct.toFixed(0)}%` : '--'; pctVal = metrics.netLossPct != null ? metrics.netLossPct : null; }
+                  else if (id === 'ping') { val = metrics.netPingMs != null ? `${metrics.netPingMs.toFixed(0)}ms` : '--'; pctVal = metrics.netPingMs != null ? (metrics.netPingMs / 200) * 100 : null; }
+                  else if (id === 'disk') { val = `${(metrics.diskReadMbps + metrics.diskWriteMbps).toFixed(0)} MB/s`; }
+                  else if (id === 'clock') { val = clockText; }
+                  return (
+                    <div className="op-cell" key={id}>
+                      <span className="op-label">{m?.label}</span>
+                      <b>{val}</b>
+                      {pctVal != null && <i><em style={{ width: `${Math.max(0, Math.min(100, pctVal))}%` }} /></i>}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="overlay-preview-note">实时预览 · 实际悬浮窗为无文字标题的紧凑 Win32 分层窗口；带「≈」的 CPU 功耗为按使用率与 TDP 估算值（非实测），FPS 由内置 PresentMon 自动采集当前游戏/前台程序的呈现帧率</div>
+          </div>
+
+          <div className="overlay-controls">
+            <div className="field">
+              <div className="field-label">屏幕位置</div>
+              <div className="pos-grid">
+                {POSITIONS.map((p) => (
+                  <button
+                    key={p.id}
+                    className={`pos-btn ${overlay.position === p.id ? 'is-active' : ''}`}
+                    onClick={() => void ctx.setOverlay({ position: p.id })}
+                  >
+                    <span className={`pos-dot pos-dot--${p.id}`} />
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="field">
+              <div className="field-label">显示指标 <span className="field-hint">至少保留 1 项，最多 8 项</span></div>
+              <div className="chip-toggle-row">
+                {OVERLAY_METRICS.map((m) => {
+                  const on = overlay.metrics.includes(m.id);
+                  return (
+                    <button key={m.id} disabled={overlayBusy} className={`chip-toggle ${on ? 'is-on' : ''}`} onClick={() => void toggleOverlayMetric(m.id)}>
+                      {on && <span className="chip-check">✓</span>} {m.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="field">
+              <div className="field-label">不透明度 <span className="field-value">{Math.round(overlay.opacity * 100)}%</span></div>
+              <input
+                type="range"
+                min={55}
+                max={100}
+                value={Math.round(overlay.opacity * 100)}
+                onChange={(e) => void ctx.setOverlay({ opacity: Number(e.target.value) / 100 })}
+                className="slider"
+              />
+            </div>
+            <div className="info-banner">
+              <Leaf size={15} />
+              <span>悬浮窗置顶显示且启用鼠标穿透（<code>WS_EX_TRANSPARENT</code>），不会拦截点击；独占全屏游戏中是否可见取决于游戏显示模式，建议使用无边框全屏。</span>
+            </div>
+          </div>
+        </div>
+      </Panel>
+
+      <Panel
         eyebrow="PROCESS EXPLORER // 增量缓存"
         title="进程能效管理"
         right={
@@ -409,98 +501,6 @@ export default function Performance({ ctx }: { ctx: AppCtx }) {
         <div className="table-foot">
           <span>显示 {filtered.length} / {processes.length} 个进程</span>
           <span>本页可见时每 2 秒增量核对一次，其余时间每 12 秒低频对账</span>
-        </div>
-      </Panel>
-
-      <Panel
-        eyebrow="OVERLAY HUD // 点击穿透"
-        title="性能悬浮窗"
-        right={
-          <div className="inline-toggle">
-            <span>{overlay.enabled ? '已显示在桌面' : '未启用'}</span>
-            <Toggle checked={overlay.enabled} onChange={(v) => void ctx.setOverlay({ enabled: v })} />
-          </div>
-        }
-      >
-        <div className="overlay-config">
-          <div className="overlay-preview-wrap">
-            <div className="overlay-preview">
-              <div className="op-accent" />
-              <div className="op-metrics">
-                {overlay.metrics.map((id) => {
-                  const m = OVERLAY_METRICS.find((x) => x.id === id);
-                  let val = '';
-                  let pctVal: number | null = null;
-                  if (id === 'cpu') { val = `${metrics.cpuUsage.toFixed(0)}%`; pctVal = metrics.cpuUsage; }
-                  else if (id === 'gpu') { val = `${metrics.gpuUsage.toFixed(0)}%`; pctVal = metrics.gpuUsage; }
-                  else if (id === 'ram') { val = `${metrics.memPercent.toFixed(0)}%`; pctVal = metrics.memPercent; }
-                  else if (id === 'fps') { val = metrics.fps != null ? `${Math.round(metrics.fps)}` : '--'; pctVal = metrics.fps != null ? (metrics.fps / 144) * 100 : null; }
-                  else if (id === 'temp') { val = metrics.tempC != null ? `${Math.round(metrics.tempC)}°C` : '--'; pctVal = metrics.tempC != null ? metrics.tempC / 100 * 100 : null; }
-                  else if (id === 'power' || id === 'gpupower') { val = metrics.gpuPowerW != null ? `${metrics.gpuPowerW.toFixed(0)}W` : '--'; pctVal = metrics.gpuPowerW != null ? (metrics.gpuPowerW / 175) * 100 : null; }
-                  else if (id === 'cpupower') { val = metrics.cpuPowerW != null ? `≈${metrics.cpuPowerW.toFixed(0)}W` : '--'; pctVal = metrics.cpuPowerW != null ? (metrics.cpuPowerW / 100) * 100 : null; }
-                  else if (id === 'net') { val = `${formatKbps(metrics.netDownKbps).value}${formatKbps(metrics.netDownKbps).unit}`; }
-                  else if (id === 'loss') { val = metrics.netLossPct != null ? `${metrics.netLossPct.toFixed(0)}%` : '--'; pctVal = metrics.netLossPct != null ? metrics.netLossPct : null; }
-                  else if (id === 'ping') { val = metrics.netPingMs != null ? `${metrics.netPingMs.toFixed(0)}ms` : '--'; pctVal = metrics.netPingMs != null ? (metrics.netPingMs / 200) * 100 : null; }
-                  else if (id === 'disk') { val = `${(metrics.diskReadMbps + metrics.diskWriteMbps).toFixed(0)} MB/s`; }
-                  else if (id === 'clock') { val = clockText; }
-                  return (
-                    <div className="op-cell" key={id}>
-                      <span className="op-label">{m?.label}</span>
-                      <b>{val}</b>
-                      {pctVal != null && <i><em style={{ width: `${Math.max(0, Math.min(100, pctVal))}%` }} /></i>}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-            <div className="overlay-preview-note">实时预览 · 实际悬浮窗为无文字标题的紧凑 Win32 分层窗口；带「≈」的 CPU 功耗为按使用率与 TDP 估算值（非实测），FPS 由内置 PresentMon 自动采集当前游戏/前台程序的呈现帧率</div>
-          </div>
-
-          <div className="overlay-controls">
-            <div className="field">
-              <div className="field-label">屏幕位置</div>
-              <div className="pos-grid">
-                {POSITIONS.map((p) => (
-                  <button
-                    key={p.id}
-                    className={`pos-btn ${overlay.position === p.id ? 'is-active' : ''}`}
-                    onClick={() => void ctx.setOverlay({ position: p.id })}
-                  >
-                    <span className={`pos-dot pos-dot--${p.id}`} />
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="field">
-              <div className="field-label">显示指标 <span className="field-hint">至少保留 1 项，最多 8 项</span></div>
-              <div className="chip-toggle-row">
-                {OVERLAY_METRICS.map((m) => {
-                  const on = overlay.metrics.includes(m.id);
-                  return (
-                    <button key={m.id} disabled={overlayBusy} className={`chip-toggle ${on ? 'is-on' : ''}`} onClick={() => void toggleOverlayMetric(m.id)}>
-                      {on && <span className="chip-check">✓</span>} {m.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-            <div className="field">
-              <div className="field-label">不透明度 <span className="field-value">{Math.round(overlay.opacity * 100)}%</span></div>
-              <input
-                type="range"
-                min={55}
-                max={100}
-                value={Math.round(overlay.opacity * 100)}
-                onChange={(e) => void ctx.setOverlay({ opacity: Number(e.target.value) / 100 })}
-                className="slider"
-              />
-            </div>
-            <div className="info-banner">
-              <Leaf size={15} />
-              <span>悬浮窗置顶显示且启用鼠标穿透（<code>WS_EX_TRANSPARENT</code>），不会拦截点击；独占全屏游戏中是否可见取决于游戏显示模式，建议使用无边框全屏。</span>
-            </div>
-          </div>
         </div>
       </Panel>
     </div>

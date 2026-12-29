@@ -217,7 +217,7 @@ export default function Gpu({ ctx }: { ctx: AppCtx }) {
                   <div className={`hags-orb ${info.hags.enabled ? 'is-on' : ''}`}><Zap size={26} /></div>
                   <div>
                     <div className="hags-status">
-                      {info.hags.enabled ? '已开启' : info.hags.value == null ? '未配置（系统默认关闭）' : '已关闭'}
+                      {info.hags.enabled ? '已开启' : info.hags.value == null ? '未配置（跟随系统默认）' : '已关闭'}
                       {info.hags.enabled && <Tag tone="lime">生效中</Tag>}
                       {!info.hags.supported && <Tag tone="orange">当前系统不支持</Tag>}
                     </div>

@@ -1,6 +1,6 @@
 {
-  "version": 3,
-  "updated": "2026-12-26",
+  "version": 4,
+  "updated": "2026-12-27",
   "note": "关键服务白名单在后端强制生效；驱动白名单使用前缀匹配。修改后点击「重新加载规则」生效。",
   "whitelist": [
     "windefend", "securityhealthservice", "wscsvc", "mpssvc", "bfe", "dhcp", "dnscache", "nsi",
@@ -10,7 +10,8 @@
     "gpsvc", "appinfo", "systemeventsbroker", "brokerinfrastructure", "coremessaging",
     "staterepository", "tokenbroker", "tiledatamodelsvc", "themes", "profSvc", "userManager",
     "storsvc", "storport", "vss", "swprv", "wuauserv", "bits", "spooler",
-    "seclogon", "applockerfltr", "keyiso", "lsm", "msiscsi", "sensrsvc"
+    "seclogon", "applockerfltr", "keyiso", "lsm", "msiscsi", "sensrsvc",
+    "wpnservice", "clipsvc", "appreadiness", "termservice"
   ],
   "known": {
     "diagtrack": { "desc": "连接用户体验和遥测（遥测上传）", "risk": "safe" },

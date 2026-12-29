@@ -510,18 +510,42 @@ fn read_presentmon<R: std::io::Read>(reader: R, frames: FrameMap) {
     }
 }
 
-fn spawn_presentmon(pm: &PathBuf, pid: u32, frames: FrameMap) -> Option<Child> {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let args = vec![
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// 停止可能残留的 FPS ETW 会话，避免 PresentMon 被强制结束后会话无消费者长期占用资源
+fn terminate_fps_session(pm: &PathBuf) {
+    let _ = Command::new(pm)
+        .args(["--session_name", "MinimaFps", "--terminate_existing_session"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+}
+
+fn stop_capture(pm: &PathBuf, mut child: Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+    terminate_fps_session(pm);
+}
+
+/// 按进程名跟踪（兼容启动器拉起子进程、进程重启换 PID 的情况）；进程名不可用时回退按 PID
+fn spawn_presentmon(pm: &PathBuf, pid: u32, process_name: &str, frames: FrameMap) -> Option<Child> {
+    let mut args = vec![
         "--output_stdout".to_string(),
         "--no_console_stats".to_string(),
         "--v1_metrics".to_string(),
         "--session_name".to_string(),
         "MinimaFps".to_string(),
         "--stop_existing_session".to_string(),
-        "--process_id".to_string(),
-        pid.to_string(),
     ];
+    if process_name.is_empty() {
+        args.push("--process_id".to_string());
+        args.push(pid.to_string());
+    } else {
+        args.push("--process_name".to_string());
+        args.push(process_name.to_string());
+    }
     let mut child = Command::new(pm)
         .args(&args)
         .stdin(Stdio::null())
@@ -538,8 +562,23 @@ fn spawn_presentmon(pm: &PathBuf, pid: u32, frames: FrameMap) -> Option<Child> {
     Some(child)
 }
 
-fn compute_fps(frames: &FrameMap, pid: u32) -> Option<f32> {
+fn fresh_frames(q: &VecDeque<(Instant, f32)>) -> bool {
+    q.back()
+        .map(|(t, _)| t.elapsed() <= Duration::from_millis(3500))
+        .unwrap_or(false)
+}
+
+/// 计算 FPS：优先使用目标 PID；按进程名采集到多个 PID 时取最近仍在呈现帧的进程
+fn compute_fps(frames: &FrameMap, preferred_pid: u32) -> Option<(u32, f32)> {
     let map = frames.lock().ok()?;
+    let pid = if map.get(&preferred_pid).map(fresh_frames).unwrap_or(false) {
+        preferred_pid
+    } else {
+        map.iter()
+            .filter(|(_, q)| fresh_frames(q))
+            .max_by_key(|(_, q)| q.back().map(|(t, _)| *t))
+            .map(|(pid, _)| *pid)?
+    };
     let q = map.get(&pid)?;
     // PresentMon 输出存在约 1 秒的批次刷新间隔，超过 3.5 秒无新帧才判定为停止呈现
     if q.back()?.0.elapsed() > Duration::from_millis(3500) {
@@ -554,8 +593,29 @@ fn compute_fps(frames: &FrameMap, pid: u32) -> Option<f32> {
     if avg <= 0.0 {
         None
     } else {
-        Some((1000.0 / avg).clamp(1.0, 1000.0))
+        Some((pid, (1000.0 / avg).clamp(1.0, 1000.0)))
     }
+}
+
+/// 已知非游戏前台程序：前台为这些程序时不采集 FPS，避免在浏览器、视频、聊天窗口上显示帧率
+const NON_GAME_EXES: &[&str] = &[
+    "explorer.exe", "dwm.exe", "applicationframehost.exe", "searchhost.exe", "shellexperiencehost.exe",
+    "startmenuexperiencehost.exe", "textinputhost.exe", "lockapp.exe", "systemsettings.exe", "taskmgr.exe",
+    "notepad.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "conhost.exe", "mintty.exe",
+    "code.exe", "devenv.exe", "idea64.exe", "pycharm64.exe", "sublime_text.exe", "msedge.exe", "chrome.exe",
+    "firefox.exe", "brave.exe", "opera.exe", "360se.exe", "360chrome.exe", "qqbrowser.exe", "wechat.exe",
+    "weixin.exe", "qq.exe", "tim.exe", "dingtalk.exe", "feishu.exe", "lark.exe", "discord.exe", "telegram.exe",
+    "slack.exe", "steam.exe", "epicgameslauncher.exe", "wegame.exe", "battle.net.exe", "potplayermini64.exe",
+    "potplayer.exe", "vlc.exe", "mpv.exe", "wmplayer.exe", "video.ui.exe", "photos.exe", "microsoft.photos.exe",
+    "obs64.exe", "obs32.exe", "electron.exe",
+];
+
+pub(crate) fn is_non_game_process(name: &str, exe: &str) -> bool {
+    let base = crate::util::exe_name(if !exe.is_empty() { exe } else { name });
+    let name_l = name.to_lowercase();
+    NON_GAME_EXES.iter().any(|n| {
+        n.eq_ignore_ascii_case(&base) || (!name_l.is_empty() && n.eq_ignore_ascii_case(&name_l))
+    })
 }
 
 /// 基于 PresentMon 帧时间判断是否发生卡顿：最近 1 秒内出现明显超过近 2 秒中位数 2 倍的帧
@@ -582,19 +642,21 @@ fn detect_stutter(frames: &FrameMap, pid: u32) -> bool {
 
 fn fps_thread(state: Arc<AppState>) {
     let Some(pm) = ensure_presentmon() else { return };
-    let frames: FrameMap = Arc::new(Mutex::new(HashMap::new()));
+    // 清理上次异常退出可能残留的 ETW 会话
+    terminate_fps_session(&pm);
+    let mut frames: FrameMap = Arc::new(Mutex::new(HashMap::new()));
     let mut capture: Option<Child> = None;
     let mut active_pid: u32 = 0;
     let mut pending_pid: u32 = 0;
+    let mut pending_name = String::new();
     let mut pending_since = Instant::now();
     loop {
         if state.shutting_down.load(Ordering::Relaxed) {
             break;
         }
         if !state.settings_snapshot().modules.monitor {
-            if let Some(mut child) = capture.take() {
-                let _ = child.kill();
-                let _ = child.wait();
+            if let Some(child) = capture.take() {
+                stop_capture(&pm, child);
             }
             active_pid = 0;
             pending_pid = 0;
@@ -611,38 +673,47 @@ fn fps_thread(state: Arc<AppState>) {
         }
         let own = std::process::id();
         let fg = state.foreground.lock().map(|f| f.clone()).unwrap_or_default();
-        let game_pid = {
+        let (game_pid, game_exe) = {
             let s = state.scene.lock().unwrap_or_else(|e| e.into_inner());
-            if s.game_mode { s.game.pid } else { 0 }
+            if s.game_mode {
+                (s.game.pid, s.game.exe.clone())
+            } else {
+                (0, String::new())
+            }
         };
-        // 仅当前台进程命中游戏规则或游戏模式激活时启动 FPS 采集，普通应用切换不重建 ETW 会话
-        let fg_is_game = if fg.pid != 0 && fg.pid != own {
-            let rules = state.rules.read().unwrap_or_else(|e| e.into_inner());
-            crate::game::match_game_exe(&rules, &fg.exe, &fg.name, &fg.title, true).is_some()
+        // 游戏模式下优先采集游戏进程；否则采集当前前台渲染程序（含游戏启动器），
+        // 仅排除已知非游戏程序，避免启动器/未知游戏在前台时始终显示 --
+        let fg_usable = fg.pid != 0 && fg.pid != own && !is_non_game_process(&fg.name, &fg.exe);
+        let (target, target_name) = if game_pid != 0 && game_pid != own && crate::game::process_alive(game_pid) {
+            let name = if !game_exe.is_empty() {
+                crate::util::exe_name(&game_exe)
+            } else if fg.pid == game_pid {
+                crate::util::exe_name(&fg.exe)
+            } else {
+                String::new()
+            };
+            (game_pid, name)
+        } else if fg_usable {
+            let name = if !fg.name.is_empty() && !fg.name.eq_ignore_ascii_case("unknown.exe") {
+                fg.name.to_lowercase()
+            } else {
+                String::new()
+            };
+            (fg.pid, name)
         } else {
-            false
+            (0, String::new())
         };
-        let target = if game_pid != 0 && game_pid != own && crate::game::process_alive(game_pid) {
-            game_pid
-        } else if fg_is_game {
-            fg.pid
-        } else {
-            0
-        };
-        // 进程切换去抖：目标稳定 2.5 秒后才重建 PresentMon，停止采集去抖 1.5 秒
+        // 进程切换去抖：目标稳定 1.2 秒后才重建 PresentMon，停止采集去抖 1.5 秒
         if target != active_pid {
             if pending_pid != target {
                 pending_pid = target;
+                pending_name = target_name.clone();
                 pending_since = Instant::now();
             }
-            let delay = if target == 0 { Duration::from_millis(1500) } else { Duration::from_millis(2500) };
+            let delay = if target == 0 { Duration::from_millis(1500) } else { Duration::from_millis(1200) };
             if pending_since.elapsed() >= delay {
-                if let Some(mut child) = capture.take() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-                if let Ok(mut map) = frames.lock() {
-                    map.clear();
+                if let Some(child) = capture.take() {
+                    stop_capture(&pm, child);
                 }
                 if let Ok(mut g) = state.fps.lock() {
                     *g = None;
@@ -650,24 +721,30 @@ fn fps_thread(state: Arc<AppState>) {
                 active_pid = 0;
                 if target != 0 {
                     active_pid = target;
-                    capture = spawn_presentmon(&pm, target, frames.clone());
+                    // 每次重建采集都使用全新的帧缓存，避免旧进程残留的读取线程污染新目标数据
+                    frames = Arc::new(Mutex::new(HashMap::new()));
+                    capture = spawn_presentmon(&pm, target, &pending_name, frames.clone());
                     if capture.is_none() {
                         // 启动失败时退避，避免高频重试
                         std::thread::sleep(Duration::from_secs(2));
                     }
                 }
                 pending_pid = 0;
+                pending_name.clear();
             }
         } else {
             pending_pid = 0;
         }
         if active_pid != 0 && target == active_pid {
-            let fps = compute_fps(&frames, active_pid);
+            let fps_info = compute_fps(&frames, active_pid);
+            let fps = fps_info.map(|(_, fps)| fps);
             if let Ok(mut g) = state.fps.lock() {
                 *g = fps;
             }
-            if fps.is_some() && detect_stutter(&frames, active_pid) {
-                state.stutter_ts.store(now_ms(), Ordering::Relaxed);
+            if let Some((fps_pid, _)) = fps_info {
+                if detect_stutter(&frames, fps_pid) {
+                    state.stutter_ts.store(now_ms(), Ordering::Relaxed);
+                }
             }
             let exited = match capture.as_mut() {
                 Some(child) => matches!(child.try_wait(), Ok(Some(_))),
@@ -677,6 +754,7 @@ fn fps_thread(state: Arc<AppState>) {
                 capture = None;
                 active_pid = 0;
                 pending_pid = 0;
+                terminate_fps_session(&pm);
             }
         }
         for _ in 0..5 {
@@ -686,9 +764,10 @@ fn fps_thread(state: Arc<AppState>) {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
-    if let Some(mut child) = capture.take() {
-        let _ = child.kill();
-        let _ = child.wait();
+    if let Some(child) = capture.take() {
+        stop_capture(&pm, child);
+    } else {
+        terminate_fps_session(&pm);
     }
     if let Ok(mut g) = state.fps.lock() {
         *g = None;

@@ -1194,7 +1194,7 @@ dependencies = [
 
 [[package]]
 name = "minima-control"
-version = "0.1.11"
+version = "0.1.17"
 dependencies = [
  "embed-resource",
  "include_dir",

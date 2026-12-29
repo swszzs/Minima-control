@@ -122,6 +122,50 @@ mod tests {
         assert_eq!(guid_from_str("{8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c}").map(|g| guid_to_string(&g)), Some("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c".into()));
     }
 
+    fn test_rules() -> Rules {
+        Rules {
+            games: serde_json::from_str(include_str!("../rules/games.json")).unwrap(),
+            apps: serde_json::from_str(include_str!("../rules/apps.json")).unwrap(),
+            services: serde_json::from_str(include_str!("../rules/services.json")).unwrap(),
+            fingerprint: String::new(),
+        }
+    }
+
+    #[test]
+    fn heuristic_recognizes_steam_and_ue_games() {
+        let rules = test_rules();
+        // Steam 游戏目录自动识别
+        let g = match_game_exe(&rules, "D:\\SteamLibrary\\steamapps\\common\\SomeGame\\SomeGame.exe", "somegame.exe", "", true)
+            .expect("Steam 目录应识别为游戏");
+        assert_eq!(g.publisher, "Steam");
+        assert_eq!(g.name, "Somegame");
+        // 自定义目录下的 UE 游戏：用上一级有意义的目录名作为显示名
+        let g = match_game_exe(
+            &rules,
+            "D:\\MyGames\\Wuthering Waves Game\\Client\\Binaries\\Win64\\Client-Win64-Shipping.exe",
+            "client-win64-shipping.exe",
+            "",
+            true,
+        )
+        .expect("UE 游戏应识别");
+        assert_eq!(g.name, "Wuthering Waves");
+        // 启动器/反作弊进程不得误判为游戏
+        assert!(match_game_exe(&rules, "C:\\Program Files (x86)\\Steam\\steam.exe", "steam.exe", "", true).is_none());
+        assert!(match_game_exe(&rules, "D:\\SteamLibrary\\steamapps\\common\\Game\\launcher.exe", "launcher.exe", "", true).is_none());
+        // 微信/QQ 等聊天软件位于 Tencent 目录下，也不得被误判为游戏
+        assert!(match_game_exe(&rules, "C:\\Program Files\\Tencent\\Weixin\\Weixin.exe", "Weixin.exe", "", true).is_none());
+        assert!(match_game_exe(&rules, "C:\\Program Files\\Tencent\\QQNT\\QQ.exe", "QQ.exe", "", true).is_none());
+    }
+
+    #[test]
+    fn match_game_uses_title_for_minecraft_java() {
+        let rules = test_rules();
+        let g = match_game_exe(&rules, "C:\\Program Files\\Java\\bin\\javaw.exe", "javaw.exe", "Minecraft* 1.21.4", true)
+            .expect("Minecraft Java 应通过窗口标题识别");
+        assert_eq!(g.name, "Minecraft (Java)");
+        assert!(match_game_exe(&rules, "C:\\Windows\\System32\\notepad.exe", "notepad.exe", "Minecraft 攻略.txt", true).is_none());
+    }
+
     #[test]
     fn pending_power_restore_validates_previous_and_target() {
         let ok = PendingPowerRestore { previous: BALANCED_GUID.into(), target: HIGH_PERF_GUID.into() };
@@ -348,26 +392,23 @@ pub fn process_alive(pid: u32) -> bool {
     }
 }
 
-fn heuristic_game(rules: &Rules, exe: &str, name: &str) -> Option<GameRule> {
-    let exe_l = exe.to_lowercase();
-    if exe_l.is_empty() {
-        return None;
-    }
-    let base = exe_name(&exe_l);
-    if rules.games.heuristic_deny.iter().any(|d| d.eq_ignore_ascii_case(&base)) {
-        return None;
-    }
-    let in_game_dir = rules.games.heuristic_dirs.iter().any(|d| exe_l.contains(&d.to_lowercase()));
-    if !in_game_dir {
-        return None;
-    }
-    let stem = std::path::Path::new(&exe_l)
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| name.to_string());
-    let pretty = stem
-        .split(|c| c == '-' || c == '_')
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("win64") && !s.eq_ignore_ascii_case("shipping") && !s.eq_ignore_ascii_case("client"))
+const GENERIC_STEMS: &[&str] = &[
+    "client", "game", "b1", "shipping", "win64", "wingdk", "main", "bin", "launcher", "play", "app", "ue4", "ue5", "start", "run",
+];
+const GENERIC_DIRS: &[&str] = &[
+    "win64", "win32", "binaries", "client", "game", "bin", "x64", "x86", "content", "shipping", "engine", "pkg", "build", "release", "saved",
+];
+
+fn pretty_name(raw: &str) -> String {
+    raw.split(|c: char| c == '-' || c == '_' || c == ' ')
+        .filter(|s| {
+            !s.is_empty()
+                && !s.eq_ignore_ascii_case("win64")
+                && !s.eq_ignore_ascii_case("wingdk")
+                && !s.eq_ignore_ascii_case("win32")
+                && !s.eq_ignore_ascii_case("shipping")
+                && !s.eq_ignore_ascii_case("client")
+        })
         .map(|s| {
             let mut ch = s.chars();
             match ch.next() {
@@ -376,16 +417,132 @@ fn heuristic_game(rules: &Rules, exe: &str, name: &str) -> Option<GameRule> {
             }
         })
         .collect::<Vec<_>>()
-        .join(" ");
-    let display = if pretty.is_empty() { base.clone() } else { pretty };
-    Some(GameRule { exe: base, name: display.clone(), short: display, genre: "自动识别".into(), publisher: "游戏目录".into(), custom: false })
+        .join(" ")
 }
 
-/// 判断某进程是否为游戏：先匹配规则库，再对前台进程使用游戏目录启发式。
-pub fn match_game_exe(rules: &Rules, exe: &str, name: &str, _title: &str, is_foreground: bool) -> Option<GameRule> {
+fn guess_publisher(exe_l: &str) -> &'static str {
+    let table: &[(&str, &str)] = &[
+        ("\\steamapps\\", "Steam"),
+        ("\\steamlibrary\\", "Steam"),
+        ("\\steam\\", "Steam"),
+        ("\\epic games\\", "Epic Games"),
+        ("\\wegame", "腾讯 WeGame"),
+        ("\\tencent", "腾讯"),
+        ("\\netease", "网易"),
+        ("\\battle.net", "暴雪战网"),
+        ("\\blizzard", "暴雪战网"),
+        ("\\riot games", "Riot Games"),
+        ("\\xboxgames\\", "Xbox"),
+        ("\\gog games\\", "GOG"),
+        ("\\gog galaxy\\", "GOG"),
+        ("\\ea games\\", "EA"),
+        ("\\origin games\\", "EA"),
+        ("\\ubisoft", "Ubisoft"),
+        ("\\rockstar games\\", "Rockstar Games"),
+        ("\\hoyoverse", "HoYoverse"),
+        ("\\mihoyo", "HoYoverse"),
+        ("\\kuro games", "库洛游戏"),
+        ("\\battlestate games", "Battlestate Games"),
+        ("\\perfectworld", "完美世界"),
+        ("\\arena breakout", "腾讯 MoreFun"),
+        ("\\games\\", "游戏目录"),
+        ("\\game\\", "游戏目录"),
+    ];
+    table
+        .iter()
+        .find(|(k, _)| exe_l.contains(k))
+        .map(|(_, v)| *v)
+        .unwrap_or("游戏目录")
+}
+
+fn heuristic_game(rules: &Rules, exe: &str, name: &str) -> Option<GameRule> {
+    let exe_l = exe.to_lowercase();
+    if exe_l.is_empty() {
+        return None;
+    }
+    // 微信、QQ、浏览器等已知非游戏程序即使位于 \tencent\ 等目录下也不得按启发式识别为游戏
+    if crate::metrics::is_non_game_process(name, exe) {
+        return None;
+    }
+    let base = exe_name(&exe_l);
+    if base.is_empty() {
+        return None;
+    }
+    if rules.games.heuristic_deny.iter().any(|d| d.eq_ignore_ascii_case(&base)) {
+        return None;
+    }
+    let in_game_dir = rules.games.heuristic_dirs.iter().any(|d| {
+        let d = d.to_lowercase();
+        !d.is_empty() && exe_l.contains(&d)
+    });
+    // 虚幻引擎（UE4/UE5）游戏：可执行文件名或路径带固定特征，即使安装在自定义目录也能自动识别
+    let ue_binary = base.ends_with("-win64-shipping.exe")
+        || base.ends_with("-wingdk-shipping.exe")
+        || base.ends_with("-shipping.exe")
+        || exe_l.contains("\\binaries\\win64\\")
+        || exe_l.contains("\\binaries\\win32\\");
+    if !in_game_dir && !ue_binary {
+        return None;
+    }
+    let stem = std::path::Path::new(&exe_l)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| name.to_string());
+    let generic = GENERIC_STEMS.contains(&stem.as_str())
+        || stem.contains("-win64-shipping")
+        || stem.contains("-wingdk-shipping")
+        || stem.ends_with("-shipping");
+    let mut display = if generic { String::new() } else { pretty_name(&stem) };
+    // 通用进程名（如 Client-Win64-Shipping.exe）优先使用上一级有意义的目录名作为游戏名
+    if display.is_empty() {
+        let mut cur = std::path::Path::new(&exe_l).parent();
+        while let Some(dir) = cur {
+            let d = dir.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            let dl = d.to_lowercase();
+            if !dl.is_empty() && !GENERIC_DIRS.contains(&dl.as_str()) {
+                let cleaned = d
+                    .trim_end_matches(" game")
+                    .trim_end_matches(" client")
+                    .trim_end_matches(" binaries")
+                    .trim();
+                let p = pretty_name(cleaned);
+                if !p.is_empty() {
+                    display = p;
+                    break;
+                }
+            }
+            cur = dir.parent();
+        }
+    }
+    if display.is_empty() {
+        display = base.clone();
+    }
+    Some(GameRule {
+        exe: base,
+        name: display.clone(),
+        short: display,
+        genre: "自动识别".into(),
+        publisher: guess_publisher(&exe_l).into(),
+        custom: false,
+    })
+}
+
+/// 判断某进程是否为游戏：先匹配规则库，再对前台进程使用游戏目录 / UE 引擎启发式。
+pub fn match_game_exe(rules: &Rules, exe: &str, name: &str, title: &str, is_foreground: bool) -> Option<GameRule> {
     let base = if exe.is_empty() { name.to_lowercase() } else { exe_name(exe) };
     if let Some(g) = rules.find_game(&base) {
         return Some(g.clone());
+    }
+    // Minecraft Java 版进程名为 javaw.exe，借助窗口标题补充识别
+    if (base == "javaw.exe" || base == "java.exe") && title.to_lowercase().contains("minecraft") {
+        return Some(GameRule {
+            exe: base,
+            name: "Minecraft (Java)".into(),
+            short: "我的世界".into(),
+            genre: "Sandbox".into(),
+            publisher: "Mojang".into(),
+            custom: false,
+        });
     }
     if is_foreground {
         heuristic_game(rules, exe, name)
@@ -707,6 +864,7 @@ pub fn exit_game_mode(state: &Arc<AppState>, proxy: &Arc<dyn Fn(AppEvent) + Send
         "foreground" => "前台已切离游戏",
         "process-exit" => "游戏进程已退出",
         "manual" => "手动退出",
+        "switch" => "前台切换到其他游戏",
         _ => "退出游戏模式",
     };
     log(state, proxy, "info", &format!("退出游戏模式（{}），本次采样 {} 次，记录 {} 次卡顿事件", reason_text, scene.samples, scene.stutters));
@@ -736,11 +894,20 @@ pub fn evaluate_foreground(state: &Arc<AppState>, proxy: &Arc<dyn Fn(AppEvent) +
                 let _ = enter_game_mode(state, proxy, Some(game), false);
             }
         } else if auto && !manual {
-            let mut scene = state.scene.lock().unwrap_or_else(|e| e.into_inner());
-            scene.grace_since = 0;
-            // 同一游戏重启后更新 PID
-            if scene.game.exe.eq_ignore_ascii_case(&game.exe) && scene.game.pid != game.pid && process_alive(game.pid) {
-                scene.game.pid = game.pid;
+            let current_exe = state.scene.lock().map(|s| s.game.exe.clone()).unwrap_or_default();
+            if !current_exe.eq_ignore_ascii_case(&game.exe) {
+                // 前台从旧游戏/误识别的程序切换到另一个游戏：先完整退出旧模式并恢复策略，再进入新游戏
+                let _ = exit_game_mode(state, proxy, "switch");
+                if settings.auto_game_mode {
+                    let _ = enter_game_mode(state, proxy, Some(game), false);
+                }
+            } else {
+                let mut scene = state.scene.lock().unwrap_or_else(|e| e.into_inner());
+                scene.grace_since = 0;
+                // 同一游戏重启后更新 PID
+                if scene.game.pid != game.pid && process_alive(game.pid) {
+                    scene.game.pid = game.pid;
+                }
             }
         }
     } else if active && auto && !manual {

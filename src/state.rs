@@ -35,9 +35,16 @@ pub struct AppState {
     pub power_ac: AtomicBool,
     pub last_reconcile: AtomicU64,
     pub last_rules_fp: Mutex<String>,
+    /// 上次检查云端游戏规则的时间（毫秒时间戳）与并发标记
+    pub last_rules_check: AtomicU64,
+    pub rules_check_running: AtomicBool,
     pub last_maintenance: AtomicU64,
     pub maintenance_running: AtomicBool,
+    pub last_memory_clean: AtomicU64,
+    pub memory_clean_running: AtomicBool,
     pub last_power_check: AtomicU64,
+    /// 上次检查 Windows 更新暂停自动续期的时间（毫秒时间戳）
+    pub last_win_update_check: AtomicU64,
     pub started_at: u64,
     /// 健康分缓存（时间戳毫秒, 结果），系统变更时主动失效
     pub health_cache: Mutex<Option<(u64, Value)>>,
@@ -52,7 +59,7 @@ impl AppState {
             .get_setting("app_settings")
             .and_then(|s| serde_json::from_str::<Settings>(&s).ok())
             .unwrap_or_default();
-        // 迁移只做数据结构升级，不覆盖用户已明确选择的自启动开关
+        // 迁移只做数据结构升级，不覆盖用户已保存的开关状态；默认关闭仅对首次安装生效
         settings.clamp();
         // 上次若在游戏模式下关闭/异常退出导致高性能电源方案未还原，启动时先自动恢复
         crate::game::recover_pending_power_plan_on_startup(&db);
@@ -66,7 +73,18 @@ impl AppState {
             windows_sys::Win32::System::Power::GetSystemPowerStatus(&mut s);
             s.ACLineStatus != 0
         };
-        let last_maintenance = settings.last_maintenance.saturating_mul(1000);
+        let init_now = now_ms();
+        // 默认开启自动维护/自动内存清理时，首次启动从当前时间开始计时，避免启动后立即清理
+        let last_maintenance = if settings.last_maintenance > 0 {
+            settings.last_maintenance.saturating_mul(1000)
+        } else {
+            init_now
+        };
+        let last_memory_clean = if settings.last_memory_clean > 0 {
+            settings.last_memory_clean.saturating_mul(1000)
+        } else {
+            init_now
+        };
         let state = Arc::new(AppState {
             db,
             settings: RwLock::new(settings),
@@ -88,9 +106,14 @@ impl AppState {
             power_ac: AtomicBool::new(ac),
             last_reconcile: AtomicU64::new(0),
             last_rules_fp: Mutex::new(fp),
+            last_rules_check: AtomicU64::new(0),
+            rules_check_running: AtomicBool::new(false),
             last_maintenance: AtomicU64::new(last_maintenance),
             maintenance_running: AtomicBool::new(false),
+            last_memory_clean: AtomicU64::new(last_memory_clean),
+            memory_clean_running: AtomicBool::new(false),
             last_power_check: AtomicU64::new(0),
+            last_win_update_check: AtomicU64::new(0),
             started_at: now_ms(),
             health_cache: Mutex::new(None),
             stutter_ts: AtomicU64::new(0),

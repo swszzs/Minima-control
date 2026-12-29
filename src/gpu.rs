@@ -47,18 +47,21 @@ fn vendor_label(v: &str) -> &'static str {
 }
 
 fn parse_vram(v: Option<RegValue>) -> f32 {
-    match v {
-        Some(RegValue::Binary(b)) => {
-            if b.len() >= 8 {
-                let v = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
-                (v as f64 / 1_073_741_824.0 * 10.0).round() as f32 / 10.0
-            } else if b.len() >= 4 {
-                let v = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                (v as f64 / 1_073_741_824.0 * 10.0).round() as f32 / 10.0
-            } else {
-                0.0
-            }
+    let bytes_to_gb = |b: &[u8]| -> f32 {
+        if b.len() >= 8 {
+            let v = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+            (v as f64 / 1_073_741_824.0 * 10.0).round() as f32 / 10.0
+        } else if b.len() >= 4 {
+            let v = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            (v as f64 / 1_073_741_824.0 * 10.0).round() as f32 / 10.0
+        } else {
+            0.0
         }
+    };
+    match v {
+        Some(RegValue::Binary(b)) => bytes_to_gb(&b),
+        // Windows 11 上 HardwareInformation.qwMemorySize 为 REG_QWORD(11)，解码后落在 Other 分支
+        Some(RegValue::Other(ty, b)) if ty == 11 || b.len() >= 4 => bytes_to_gb(&b),
         Some(RegValue::Dword(v)) => (v as f64 / 1_073_741_824.0 * 10.0).round() as f32 / 10.0,
         _ => 0.0,
     }
@@ -339,6 +342,16 @@ pub fn info(state: &AppState) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_vram_reads_qword_other() {
+        // REG_QWORD: 8546942976 字节 ≈ 8.0 GB
+        let bytes = 8546942976u64.to_le_bytes().to_vec();
+        assert_eq!(parse_vram(Some(RegValue::Other(11, bytes))), 8.0);
+        // 传统 MemorySize (DWORD) 约 4 GB 仍可识别
+        assert_eq!(parse_vram(Some(RegValue::Dword(4293918720))), 4.0);
+        assert_eq!(parse_vram(None), 0.0);
+    }
 
     #[test]
     fn gpu_pref_merge_preserves_other_tokens() {

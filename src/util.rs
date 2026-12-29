@@ -360,7 +360,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_https_get_fetches_feed() {
-        let bytes = http_get_https("https://cos.swszz.cn/smallest_control/latest.json", 2 * 1024 * 1024).expect("https get");
+        let bytes = http_get_https(&crate::endpoints::update_feed_url(), 2 * 1024 * 1024).expect("https get");
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("version"));
         println!("{text}");

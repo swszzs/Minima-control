@@ -4,7 +4,7 @@
 
 **Windows 11 性能与系统优化工具 · Rust + WebView2 原生窗口 · 每一次改动都可还原**
 
-[![Version](https://img.shields.io/badge/version-0.1.11-3fb950?style=flat-square)](https://github.com/swszzs/Minima-control)
+[![Version](https://img.shields.io/badge/version-0.1.14-3fb950?style=flat-square)](https://github.com/swszzs/Minima-control)
 [![Platform](https://img.shields.io/badge/platform-Windows%2011%20x64-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/swszzs/Minima-control)
 [![Rust](https://img.shields.io/badge/Rust-2021-000000?style=flat-square&logo=rust&logoColor=white)](https://github.com/swszzs/Minima-control)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://github.com/swszzs/Minima-control)
@@ -12,7 +12,7 @@
 [![License](https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square)](LICENSE)
 [![Build](https://img.shields.io/github/actions/workflow/status/swszzs/Minima-control/build.yml?style=flat-square&label=build)](https://github.com/swszzs/Minima-control/actions/workflows/build.yml)
 
-[**🖥 界面预览**](https://mnm.swszz.cn/index.html) · [**⬇ 下载**](https://github.com/swszzs/Minima-control/releases/latest) · [功能特性](#功能特性) · [快速开始](#快速开始) · [打包发布](#打包与发布) · [常见问题](#常见问题)
+[**⬇ 下载**](https://github.com/swszzs/Minima-control/releases/latest) · [功能特性](#功能特性) · [快速开始](#快速开始) · [打包发布](#打包与发布) · [常见问题](#常见问题)
 
 </div>
 
@@ -24,7 +24,7 @@
 
 **Minima** is an open-source (MIT) Windows 11 performance and system-optimization console written in Rust (wry / tao) with a React UI rendered in WebView2. It brings the everyday tuning tasks — live metrics, game mode, startup and service management, bloatware cleanup, GPU / memory inspection, network tools, update checks — into one native window.
 
-- **Runs 100% on the local device.** No telemetry, no account, no analytics, no crash reporting, no advertising, no bundled installers, no affiliate links. The only outbound request is a version check against one fixed URL (``), which carries nothing but standard HTTPS request headers.
+- **Runs 100% on the local device.** No telemetry, no account, no analytics, no crash reporting, no advertising, no bundled installers, no affiliate links. The only outbound requests are a version check and a game-rules sync against built-in private HTTPS endpoints (not published in source, docs, or UI), carrying nothing but standard request headers.
 - **Every change is reversible.** Each registry, service, power-scheme and startup-item modification is stored in a local SQLite database with its `before` / `after` values, and can be reverted item by item or all at once. Destructive actions require an explicit confirmation dialog.
 - **Administrator rights are required and documented.** Minima writes machine-wide settings (HKLM, services, power schemes), so it requests elevation via its manifest. A scheduled task named `Minima` starts it at logon with highest privileges without a UAC prompt; this is listed — together with how to switch it off — in [Permissions, autostart and updates](#权限自启与自动更新).
 - **Updates are verified, not trusted blindly.** The manifest is fetched over HTTPS, must stay on the same host as the update package, and the package must match a declared size and SHA-256 before the running binary is replaced; a failed health probe after replacement rolls back to the previous version. Authenticode verification will be added to the updater once signing is available — see the same section for the exact current guarantees.
@@ -58,9 +58,7 @@ Documents: [Privacy policy](PRIVACY.md) · [Code signing policy](CODE_SIGNING_PO
 
 ## 界面预览
 
-**线上预览地址：<https://mnm.swszz.cn/index.html>**
-
-预览页是 `ui/web` 的构建产物，只渲染界面与交互，读不到真实硬件数据；完整体验需要运行客户端 `Minima.exe`。
+预览页是 `ui/web` 的构建产物，只渲染界面与交互，读不到真实硬件数据；完整体验需要运行客户端 `Minima.exe`。线上预览地址由维护者单独提供，不在仓库中公开。
 
 ## 下载与签名
 
@@ -69,15 +67,15 @@ Documents: [Privacy policy](PRIVACY.md) · [Code signing policy](CODE_SIGNING_PO
 | 文件 | 说明 |
 | :--- | :--- |
 | `MinimaSetup.exe` | 安装包（自解压，含卸载脚本） |
-| `Minima_<版本>.exe` | 免安装单文件主程序，也是自动更新的下载对象 |
+| `Minima_<版本>.exe` | 主程序，也是自动更新的下载对象（运行时需与安装目录中的 `WebView2Loader.dll` 同目录） |
 | `latest.json` | 更新清单，客户端启动时读取 |
 | `SHA256SUMS.txt` | 上述文件的 SHA-256 校验值 |
 
 安装与升级前建议先核对哈希：
 
 ```powershell
-Get-FileHash .\Minima_0.1.11.exe -Algorithm SHA256
-Get-AuthenticodeSignature .\Minima_0.1.11.exe | Format-List Status, SignerCertificate
+Get-FileHash .\Minima_0.1.14.exe -Algorithm SHA256
+Get-AuthenticodeSignature .\Minima_0.1.14.exe | Format-List Status, SignerCertificate
 ```
 
 签名由 CI 从本仓库源码构建后提交 [SignPath](https://signpath.org/) 逐版本人工审批签发；未通过签名的构建不会发布。签名范围、团队角色与校验方法见 **[CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)**。
@@ -165,7 +163,7 @@ Minima 是一个面向 Windows 11 的本地系统调优控制台，纯本地运�
 │  ├─ src/pages/           11 个功能页面
 │  ├─ src/mock.ts          浏览器预览用的模拟后端
 │  └─ web/                 构建产物，被 include_dir 嵌入 exe
-├─ rules/                  apps.json / games.json / services.json 规则集
+├─ rules/                  测试样例规则（运行时不再内置，规则从云端下载）
 ├─ assets/                 图标、PresentMon.exe、WebView2Loader.dll
 ├─ installer/              安装器 stub 与卸载脚本
 ├─ scripts/                package.ps1 打包脚本、图标与主题生成工具
@@ -207,8 +205,9 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 
 # 指定版本与更新包下载前缀
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1 `
-  -Version 0.1.11 `
-  -VersionCode 20315 `
+  -Version 0.1.14 `
+  -VersionCode 20318 `
+  -PkgUrlBase <更新包地址前缀>
 
 # 只重新打包，复用已有产物
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild
@@ -229,7 +228,7 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild
 | 路径 | 内容 |
 | :--- | :--- |
 | `%LOCALAPPDATA%\Minima\` | 本地 SQLite（设置、更改记录、游戏会话、日志） |
-| `%LOCALAPPDATA%\Minima\rules\` | `apps.json` / `games.json` / `services.json`，可直接编辑，客户端监听变更并自动重载 |
+| `%LOCALAPPDATA%\Minima\rules\` | `game.json` / `apps.json` / `services.json`，首次启动自动从云端下载，可在「设置还原 → 规则库与本地数据」管理 |
 
 从旧版升级时，若 `Minima\` 不存在，会自动把 `%LOCALAPPDATA%\NexusControl\` 的内容复制过来。
 
@@ -254,7 +253,7 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild
 | 权限 | 默认 `requireAdministrator` 清单；构建期可用 `MINIMA_TEST_NO_MANIFEST=1` 临时降为 `asInvoker`（仅测试）。提权必要性、自启任务与关闭方式见 [权限、自启与自动更新](#权限自启与自动更新) |
 | 界面 | 严格 CSP、导航白名单、IPC 来源校验，不加载任何远程内容 |
 | 系统调用 | 统一走 `System32` 绝对路径，不落地临时提权脚本 |
-| 数据 | 所有写入本地 SQLite，不联网上报；仅更新检查为出站请求 |
+| 数据 | 所有写入本地 SQLite，不联网上报；仅更新检查与游戏规则同步为出站请求 |
 
 ## 权限、自启与自动更新
 
@@ -281,7 +280,8 @@ Minima 修改的是**机器级**设置，这些位置普通权限写不了：
 | 请求管理员权限（UAC 弹窗） | 每次手动启动 | 必有 | 无法关闭，程序必须提权才能工作 |
 | 登录自启：计划任务 `Minima`（`RunLevel=Highest`，`LogonType=Interactive`） | 用户登录时 | **开启** | 设置页关闭「开机自启」（任务会被删除）；或手动在「任务计划程序」删除名为 `Minima` 的任务 |
 | 以最高权限静默启动（自启任务带来的效果，**不再弹 UAC**） | 由上一行的任务触发 | 随自启开启 | 关闭开机自启即消除 |
-| 检查更新（`HTTPS GET` 单一固定地址） | 启动后 | 开启 | 设置页关闭更新检查 |
+| 检查更新（`HTTPS GET` 单一固定地址） | 启动后 | 开启（仅检查并提示，不自动安装） | 断网使用即可避免该请求；自动下载安装默认关闭，可在「软件更新」页开启 |
+| 同步游戏识别规则（`HTTPS GET` 单一内置固定地址） | 启动后及每 6 小时 | 开启（仅当云端 `version` 更高时覆盖内置规则，保留自定义规则） | 断网使用即可避免该请求；也可在「设置 → 规则库」手动点击「检查规则更新」 |
 | 下载更新包并替换自身 | 用户手动点「安装」；或用户主动开启「自动更新」后 | **关闭**（默认只提示有新版本） | 保持关闭即可，更新需手动确认 |
 | 释放并运行 `PresentMon.exe` 采集帧率 | 打开游戏页并开始采集时 | 按需 | 关闭帧率采集；文件位于 `%LOCALAPPDATA%\Minima\tools\`，可随时删除 |
 | 修改系统设置 | 用户点击具体优化项 | — | 每项都有确认弹窗；所有改动写入 `changes` 表，可逐项或一键还原 |
@@ -293,13 +293,14 @@ Minima 修改的是**机器级**设置，这些位置普通权限写不了：
 
 更新链路的四道检查（顺序执行，任一不过即中止）：
 
+1. **清单走 HTTPS**：内置私有固定地址（编码保存在后端，不在源码/文档/界面明文出现），经 TLS 传输，**不接受界面或清单传入的新地址**
 2. **字段白名单校验**：`version` / `version_code` / `pkg_url` 必须存在；`sha256` 必须是 64 位十六进制；`size` 必须落在 1 B – 256 MB
 3. **同域限制**：更新包的域名必须与清单域名完全一致，清单指向 `example.com` 之类的外部地址会直接拒绝
 4. **完整性校验**：下载后先比字节数，再比 SHA-256；不一致即中止，绝不执行
 
 替换过程同样可回滚：旧程序先备份为 `Minima.exe.bak`，新版本启动后必须写出健康探针文件，否则自动回滚到旧版本；更新目录 `%LOCALAPPDATA%\Minima\updates\` 在成功后清理。全程用内存中的 `EncodedCommand` 执行，不落地可被预写的 `.ps1` 脚本。
 
-**当前保证的边界（如实说明）**：现阶段的校验是「TLS + 同域 + 尺寸 + SHA-256」，**尚不包含 Authenticode 签名验证**，清单本身也未做数字签名。。取得 SignPath 证书后，更新器会增加「更新包签名者必须是 SignPath Foundation 签发的预期主体」这一道校验，届时本段会同步更新。
+**当前保证的边界（如实说明）**：现阶段的校验是「TLS + 同域 + 尺寸 + SHA-256」，**尚不包含 Authenticode 签名验证**，清单本身也未做数字签名。也就是说，信任锚点目前是你的设备和内置更新服务域名。取得 SignPath 证书后，更新器会增加「更新包签名者必须是 SignPath Foundation 签发的预期主体」这一道校验，届时本段会同步更新。
 
 <details>
 <summary><b>English: Permissions, autostart and updates</b></summary>
@@ -373,9 +374,10 @@ $env:CARGO_TARGET_DIR = "$env:USERPROFILE\.cache\minima-target"
 
 | 项目 | 值 |
 | :--- | :--- |
-| 应用版本 | `0.1.11` |
-| 版本代码 | `20315` |
-| 界面预览 | `https://mnm.swszz.cn/index.html` |
+| 应用版本 | `0.1.14` |
+| 版本代码 | `20318` |
+| 更新清单 | 内置私有地址（不公开） |
+| 界面预览 | 由维护者单独提供（不公开） |
 | 最低系统 | Windows 11 x64 |
 
 ## 免责声明
@@ -387,9 +389,9 @@ $env:CARGO_TARGET_DIR = "$env:USERPROFILE\.cache\minima-target"
 | 文档 | 内容 |
 | :--- | :--- |
 | [LICENSE](LICENSE) | MIT 许可 |
-| [PRIVACY.md](PRIVACY.md) | 隐私政策：唯一出站请求为更新检查 |
+| [PRIVACY.md](PRIVACY.md) | 隐私政策：出站请求仅为更新检查与游戏规则同步 |
 | [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) | 代码签名策略、团队角色、产物校验方法 |
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | 第三方组件与许可 |
 
-卸载方式：安装包会在程序目录放置 `uninstall.ps1`，也可直接删除安装目录；程序不会残留后台服务。用户数据位于 `%LOCALAPPDATA%\Minima`，需要彻底清理时手动删除该目录即可。
+卸载方式：优先在 Windows「已安装的应用」中卸载（会调用程序目录下的 `uninstall.ps1`，自动清理自启计划任务、快捷方式、卸载注册表项与用户数据）。若手动删除安装目录，请同时删除计划任务 `Minima` 与 `%LOCALAPPDATA%\Minima`。
 

@@ -5,6 +5,7 @@ mod commands;
 mod core;
 mod db;
 mod debloat;
+mod endpoints;
 mod events;
 mod game;
 mod gpu;
@@ -20,6 +21,7 @@ mod tray;
 mod update;
 mod util;
 mod winreg;
+mod winupdate;
 
 use std::borrow::Cow;
 use std::io::Write;
@@ -310,6 +312,8 @@ fn is_heavy_command(cmd: &str) -> bool {
             | "processes.reconcile"
             | "process.watch"
             | "rules.reload"
+            | "rules.checkUpdate"
+            | "rules.sync"
             | "startup.list"
             | "startup.toggle"
             | "startup.applyRecommended"

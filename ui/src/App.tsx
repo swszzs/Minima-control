@@ -14,6 +14,7 @@ import {
   Monitor,
   PackageX,
   PictureInPicture2,
+  RefreshCw,
   Rocket,
   Settings as SettingsIcon,
   Sparkles,
@@ -55,6 +56,7 @@ import Debloat from './pages/Debloat';
 import Gpu from './pages/Gpu';
 import Memory from './pages/Memory';
 import Network from './pages/Network';
+import WinUpdate from './pages/WinUpdate';
 import UpdatePage from './pages/Update';
 import SettingsPage from './pages/Settings';
 
@@ -64,7 +66,7 @@ const NAV: { group: string; items: { id: PageId; label: string; icon: LucideIcon
   {
     group: '指挥中心',
     items: [
-      { id: 'dashboard', label: '总览', icon: LayoutDashboard },
+      { id: 'dashboard', label: '系统总览', icon: LayoutDashboard },
       { id: 'performance', label: '性能监控', icon: Activity, module: 'monitor' },
       { id: 'game', label: '游戏模式', icon: Gamepad2, module: 'game' },
     ],
@@ -72,19 +74,20 @@ const NAV: { group: string; items: { id: PageId; label: string; icon: LucideIcon
   {
     group: '系统调校',
     items: [
-      { id: 'startup', label: '启动项与服务', icon: Rocket, module: 'startup' },
+      { id: 'startup', label: '启动管理', icon: Rocket, module: 'startup' },
       { id: 'cleanup', label: '系统清理', icon: Trash2, module: 'cleanup' },
-      { id: 'debloat', label: '瘦身与隐私', icon: PackageX, module: 'debloat' },
+      { id: 'debloat', label: '精简瘦身', icon: PackageX, module: 'debloat' },
       { id: 'gpu', label: '显卡管理', icon: Monitor, module: 'gpu' },
       { id: 'memory', label: '内存管理', icon: MemoryStick, module: 'memory' },
       { id: 'network', label: '网络优化', icon: Wifi, module: 'network' },
+      { id: 'winupdate', label: '更新管理', icon: RefreshCw, module: 'winupdate' },
     ],
   },
   {
-    group: '控制台',
+    group: '控制中心',
     items: [
       { id: 'update', label: '软件更新', icon: Download },
-      { id: 'settings', label: '设置与还原', icon: SettingsIcon },
+      { id: 'settings', label: '设置还原', icon: SettingsIcon },
     ],
   },
 ];
@@ -98,6 +101,7 @@ const PAGE_MODULE: Partial<Record<PageId, keyof Modules>> = {
   gpu: 'gpu',
   memory: 'memory',
   network: 'network',
+  winupdate: 'winupdate',
 };
 
 function pageEnabled(page: PageId, settings: Settings): boolean {
@@ -421,11 +425,12 @@ export default function App() {
       title: '应用推荐配置？',
       eyebrow: 'RECOMMENDED PROFILE',
       tone: 'lime',
-      message: '将启用所有功能模块、游戏模式、后台能效与推荐隐私保护。所有注册表修改都会记录备份，可随时还原。',
+      message: '将按推荐配置开启推荐开关；未推荐的开关保持关闭，需要时再手动开启。所有注册表修改都会记录备份，可随时还原。',
       details: [
-        '启用后台 EcoQoS 能效与游戏场景自动策略',
+        '开启：所有功能模块、开机自启动、危险操作二次确认、自动识别游戏、后台 EcoQoS、桌面性能悬浮窗',
+        '开启：自动维护（每 60 分钟）、自动内存清理（90% / 30 分钟）、推荐清理项与推荐游戏策略（含 GPU 高性能偏好）',
         '开启 6 项推荐隐私保护：遥测、广告 ID、活动历史、开始菜单推荐、锁屏广告、传递优化 P2P',
-        '清理默认勾选安全项，但不会自动删除文件',
+        '保持关闭：自动更新、游戏静音通知、关闭全屏优化、高级内存清理项，需要时可在对应页面手动开启',
         '所有系统更改可在「设置与还原」中逐项或一键恢复',
       ],
       confirmLabel: '应用推荐配置',
@@ -538,6 +543,8 @@ export default function App() {
         return <Memory ctx={ctx} />;
       case 'network':
         return <Network ctx={ctx} />;
+      case 'winupdate':
+        return <WinUpdate ctx={ctx} />;
       case 'update':
         return <UpdatePage ctx={ctx} />;
       case 'settings':

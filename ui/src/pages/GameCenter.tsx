@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { call } from '../api';
 import type { AppCtx } from '../ctx';
-import { EmptyState, Modal, Panel, PageHead, RecommendButton, Select, Spinner, Tag, Toggle } from '../components/ui';
+import { Modal, Panel, PageHead, RecommendButton, Select, Spinner, Tag, Toggle } from '../components/ui';
 import { formatDateTime, formatDuration, formatUptime } from '../format';
 import type { GameRule, GameSession, Scene } from '../types';
 
@@ -172,6 +172,7 @@ export default function GameCenter({ ctx }: { ctx: AppCtx }) {
       />
 
       <div className="game-hero">
+        <div className="game-left-col">
         <Panel
           eyebrow={scene.gameMode ? 'GAME SESSION // ACTIVE' : 'GAME SESSION // STANDBY'}
           title={scene.gameMode ? (scene.game?.name || '游戏模式') : '等待游戏启动'}
@@ -237,6 +238,41 @@ export default function GameCenter({ ctx }: { ctx: AppCtx }) {
           </div>
         </Panel>
 
+          <Panel
+            eyebrow="SESSION LOG // 战绩"
+            title="游戏会话记录"
+            className="game-session-panel"
+            right={<span className="muted-note">{sessions.length > 0 ? `最近 ${Math.min(sessions.length, 12)} 场` : '暂无记录'}</span>}
+            noPad
+          >
+            {sessions.length === 0 ? (
+              <div className="session-compact-empty">
+                <div className="session-compact-empty-icon"><Trophy size={18} /></div>
+                <div>
+                  <b>还没有游戏战绩</b>
+                  <span>进入游戏模式并保持游戏在前台，退出后会自动记录 CPU / GPU / 温度 / 功耗与卡顿次数。</span>
+                </div>
+              </div>
+            ) : (
+              <div className="session-compact-scroll">
+                {sessions.slice(0, 12).map((s) => (
+                  <div className="session-compact-row" key={s.id}>
+                    <div className="session-compact-main">
+                      <div className="session-game">{s.game}</div>
+                      <div className="session-time">{formatDateTime(s.startedAt)} · {formatDuration(s.durationSec)} · {s.autoDetected ? '自动' : '手动'}</div>
+                    </div>
+                    <div className="session-compact-stat"><span>CPU 均/峰</span><b>{s.avgCpu.toFixed(0)} / {s.maxCpu.toFixed(0)}%</b></div>
+                    <div className="session-compact-stat"><span>GPU 均/峰</span><b>{s.avgGpu.toFixed(0)} / {s.maxGpu.toFixed(0)}%</b></div>
+                    <div className="session-compact-stat"><span>温度</span><b>{s.maxTemp > 0 ? `${s.maxTemp.toFixed(0)}°C` : '--'}</b></div>
+                    <div className="session-compact-stat"><span>功耗</span><b>{s.powerW > 0 ? `${s.powerW.toFixed(0)}W` : '--'}</b></div>
+                    <div className="session-compact-stat"><span>卡顿</span><b className={s.stutters > 0 ? 'stutter-warn' : ''}>{s.stutters} 次</b></div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Panel>
+        </div>
+
         <Panel eyebrow="STRATEGY // 场景策略" title="游戏模式策略" right={<span className="muted-note">全部可开关</span>}>
           <div className="strategy-list">
             {STRATEGY_DEFS.map((s) => {
@@ -264,44 +300,6 @@ export default function GameCenter({ ctx }: { ctx: AppCtx }) {
       </div>
 
       <Panel
-        eyebrow="SESSION LOG // 战绩"
-        title="游戏会话记录"
-        right={<span className="muted-note">FPS 由内置 PresentMon 自动采集游戏的实际呈现帧率（切换目标后约 3 秒完成采样）</span>}
-        noPad
-      >
-        {sessions.length === 0 ? (
-          <EmptyState icon={<Trophy size={26} />} title="还没有游戏战绩" desc="进入游戏模式并保持游戏在前台，退出后会自动记录平均 / 最大 CPU、GPU、温度、功耗与卡顿次数。" />
-        ) : (
-          <div className="session-grid">
-            {sessions.slice(0, 12).map((s) => (
-              <div className="session-card" key={s.id}>
-                <div className="session-card-head">
-                  <div>
-                    <div className="session-game">{s.game}</div>
-                    <div className="session-time">{formatDateTime(s.startedAt)} · {formatDuration(s.durationSec)}</div>
-                  </div>
-                  <Tag tone={s.autoDetected ? 'cyan' : 'lime'}>{s.autoDetected ? '自动' : '手动'}</Tag>
-                </div>
-                <div className="session-stats">
-                  <div><span>平均 CPU</span><b>{s.avgCpu.toFixed(1)}%</b></div>
-                  <div><span>最大 CPU</span><b>{s.maxCpu.toFixed(1)}%</b></div>
-                  <div><span>平均 GPU</span><b>{s.avgGpu.toFixed(1)}%</b></div>
-                  <div><span>最大 GPU</span><b>{s.maxGpu.toFixed(1)}%</b></div>
-                  <div><span>最高温度</span><b>{s.maxTemp > 0 ? `${s.maxTemp.toFixed(0)}°C` : '--'}</b></div>
-                  <div><span>平均功耗</span><b>{s.powerW > 0 ? `${s.powerW.toFixed(0)}W` : '--'}</b></div>
-                </div>
-                <div className="session-card-foot">
-                  <span>采样 {s.samples} 次</span>
-                  <span className={s.stutters > 0 ? 'stutter-warn' : ''}>卡顿事件 {s.stutters} 次</span>
-                  <span className="dim">FPS --</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </Panel>
-
-      <Panel
         eyebrow="GAME LIBRARY // 规则库"
         title={`游戏识别规则（${library.games.length} 款）`}
         right={
@@ -321,8 +319,8 @@ export default function GameCenter({ ctx }: { ctx: AppCtx }) {
         noPad
       >
         <div className="library-meta">
-          <span>规则版本 v{library.version} · 更新于 {library.updated}</span>
-          <span>目录启发式：steamapps\common、Epic Games、GOG、WeGame、XboxGames、Riot、Battle.net</span>
+          <span>{library.version > 0 ? `规则版本 v${library.version} · 更新于 ${library.updated || '—'}` : '尚未下载云端规则，请到「设置还原 → 规则库与本地数据」下载'}</span>
+          <span>目录启发式：Steam / Epic / WeGame / 网易 / 腾讯 / EA / Ubisoft / Xbox 等及 UE 引擎自动识别</span>
           <span>规则目录：<code>{library.rulesDir}</code></span>
         </div>
         <div className="library-grid">
@@ -391,7 +389,7 @@ export default function GameCenter({ ctx }: { ctx: AppCtx }) {
           </div>
           <div className="info-banner">
             <Info size={15} />
-            <span>自定义规则保存在 <code>{library.rulesDir}\games.json</code>，不会覆盖内置规则；随时可在此移除。</span>
+            <span>自定义规则保存在 <code>{library.rulesDir}\game.json</code>，不会覆盖云端规则；随时可在此移除。</span>
           </div>
         </div>
       </Modal>

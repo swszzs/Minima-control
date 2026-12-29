@@ -7,6 +7,7 @@ import {
   Cpu,
   Database,
   ExternalLink,
+  FileText,
   FolderOpen,
   Gamepad2,
   HardDrive,
@@ -40,6 +41,7 @@ const MODULE_DEFS: { key: keyof Modules; label: string; desc: string; icon: Reac
   { key: 'gpu', label: '显卡管理', desc: 'HAGS、GPU 偏好与全屏优化', icon: <Monitor size={17} /> },
   { key: 'memory', label: '内存管理', desc: '内存加速、待机列表清理与磁盘概览', icon: <MemoryStick size={17} /> },
   { key: 'network', label: '网络优化', desc: 'DNS、Nagle 算法与网络节流', icon: <Wifi size={17} /> },
+  { key: 'winupdate', label: '更新管理', desc: 'Windows 更新暂停至 9999 年、自动续期与兼容策略', icon: <RefreshCw size={17} /> },
 ];
 
 const LAUNCH_PAGES: { value: PageId; label: string; module?: keyof Modules }[] = [
@@ -52,6 +54,7 @@ const LAUNCH_PAGES: { value: PageId; label: string; module?: keyof Modules }[] =
   { value: 'gpu', label: '显卡管理', module: 'gpu' },
   { value: 'memory', label: '内存管理', module: 'memory' },
   { value: 'network', label: '网络优化', module: 'network' },
+  { value: 'winupdate', label: '更新管理', module: 'winupdate' },
   { value: 'update', label: '软件更新' },
 ];
 
@@ -95,6 +98,8 @@ export default function SettingsPage({ ctx }: { ctx: AppCtx }) {
   const [busyId, setBusyId] = useState<number | null>(null);
   const [restoringAll, setRestoringAll] = useState(false);
   const [rulesBusy, setRulesBusy] = useState(false);
+  const [rulesChecking, setRulesChecking] = useState(false);
+  const [rulesFileBusy, setRulesFileBusy] = useState<string | null>(null);
   const [modBusy, setModBusy] = useState<string | null>(null);
 
   const loadChanges = async (silent = false) => {
@@ -134,6 +139,28 @@ export default function SettingsPage({ ctx }: { ctx: AppCtx }) {
       ctx.toast('error', '重载规则失败', e instanceof Error ? e.message : String(e));
     } finally {
       setRulesBusy(false);
+    }
+  };
+
+  const syncRules = async (file?: string) => {
+    if (file) setRulesFileBusy(file);
+    else setRulesChecking(true);
+    try {
+      const res = await call<import('../types').RulesSyncResult>('rules.sync', file ? { file } : {});
+      await ctx.reloadBootstrap();
+      const updated = res.results.filter((r) => r.status === 'updated');
+      if (res.updated) {
+        ctx.toast('success', file ? `${file} 已更新` : '云端规则已更新', updated.map((r) => `${r.file} v${r.version}（${r.count} 条）`).join(' · '));
+      } else if (res.errors.length > 0) {
+        ctx.toast('warn', '部分规则同步失败', res.errors.join('；'));
+      } else {
+        ctx.toast('info', '规则已是最新', res.results.map((r) => `${r.file} v${r.version}`).join(' · '));
+      }
+    } catch (e) {
+      ctx.toast('error', '同步云端规则失败', e instanceof Error ? e.message : String(e));
+    } finally {
+      if (file) setRulesFileBusy(null);
+      else setRulesChecking(false);
     }
   };
 
@@ -235,7 +262,7 @@ export default function SettingsPage({ ctx }: { ctx: AppCtx }) {
       <Panel
         eyebrow="MODULES // 功能模块开关"
         title="功能模块"
-        right={<span className="muted-note">关闭模块后对应页面隐藏，相关后台自动化同步停止</span>}
+        right={<span className="muted-note">默认全部开启；关闭模块后对应页面隐藏，相关后台自动化同步停止</span>}
       >
         <div className="module-grid">
           {MODULE_DEFS.map((m) => {
@@ -281,14 +308,14 @@ export default function SettingsPage({ ctx }: { ctx: AppCtx }) {
             <div className="setting-row">
               <div className="setting-text">
                 <div className="setting-title">危险操作二次确认</div>
-                <div className="setting-desc">开启后卸载、禁用服务 / 驱动、还原更改等操作前都会弹窗确认；关闭后仅卸载应用、结束进程、清理文件、还原全部更改等高危操作保留确认</div>
+                <div className="setting-desc">默认开启：卸载、禁用服务 / 驱动、还原更改等操作前都会弹窗确认；关闭后仅卸载应用、结束进程、清理文件、还原全部更改等高危操作保留确认</div>
               </div>
               <Toggle checked={settings.confirmDangerous} onChange={(v) => void ctx.updateSettings({ confirmDangerous: v })} />
             </div>
             <div className="setting-row">
               <div className="setting-text">
                 <div className="setting-title">后台能效 EcoQoS</div>
-                <div className="setting-desc">桌面场景下为后台进程开启效率模式，把 CPU / GPU 让给前台应用</div>
+                <div className="setting-desc">默认关闭：开启后桌面场景下为后台进程启用效率模式，把 CPU / GPU 让给前台应用（推荐项，点击「一键推荐设置」可自动开启）</div>
               </div>
               <Toggle checked={settings.backgroundEcoqos} onChange={(v) => void ctx.updateSettings({ backgroundEcoqos: v })} />
             </div>
@@ -302,7 +329,7 @@ export default function SettingsPage({ ctx }: { ctx: AppCtx }) {
             <div className="setting-row">
               <div className="setting-text">
                 <div className="setting-title">自动维护</div>
-                <div className="setting-desc">按间隔清理推荐垃圾类别；游戏模式、清理或备份进行时自动暂停</div>
+                <div className="setting-desc">默认关闭：开启后按间隔清理推荐垃圾类别；游戏模式、清理或备份进行时自动暂停（推荐项，点击「一键推荐设置」可自动开启）</div>
               </div>
               <div className="setting-inline">
                 <Select
@@ -317,7 +344,7 @@ export default function SettingsPage({ ctx }: { ctx: AppCtx }) {
             <div className="setting-row">
               <div className="setting-text">
                 <div className="setting-title">桌面性能悬浮窗</div>
-                <div className="setting-desc">置顶、鼠标穿透的原生 Win32 悬浮窗，可在性能监控页配置位置、指标与透明度</div>
+                <div className="setting-desc">默认关闭：开启后显示置顶、鼠标穿透的原生 Win32 悬浮窗，可在性能监控页配置位置、指标与透明度（推荐项，点击「一键推荐设置」可自动开启）</div>
               </div>
               <Toggle checked={settings.overlay.enabled} onChange={(v) => void ctx.setOverlay({ enabled: v })} />
             </div>
@@ -435,21 +462,57 @@ export default function SettingsPage({ ctx }: { ctx: AppCtx }) {
       <div className="settings-grid">
         <Panel eyebrow="RULES & DATA" title="规则库与本地数据">
           <div className="rules-info">
-            <div className="rules-stat-grid">
-              <div><span>游戏规则</span><b>{library.games.length}</b></div>
-              <div><span>应用目录</span><b>{library.appsCount}</b></div>
-              <div><span>服务白名单</span><b>{library.servicesWhitelist}</b></div>
-              <div><span>规则版本</span><b>v{library.version}</b></div>
+            <div className="rules-file-list">
+              {[
+                { key: 'game', fallback: { file: 'game.json', label: '游戏识别规则', exists: false, version: 0, updated: '', count: 0 } },
+                { key: 'apps', fallback: { file: 'apps.json', label: '应用目录规则', exists: false, version: 0, updated: '', count: 0 } },
+                { key: 'services', fallback: { file: 'services.json', label: '服务白名单规则', exists: false, version: 0, updated: '', count: 0 } },
+              ].map(({ key, fallback }) => {
+                const f = (library.files as any)?.[key] || fallback;
+                const countText = key === 'game'
+                  ? `${f.count} 款${f.customCount ? ` · 自定义 ${f.customCount}` : ''}`
+                  : key === 'services'
+                    ? `${f.count} 项白名单 · ${f.knownCount ?? library.servicesKnown ?? 0} 项说明`
+                    : `${f.count} 项`;
+                return (
+                  <div className="rules-file-row" key={f.file}>
+                    <div className="rules-file-icon"><FileText size={17} /></div>
+                    <div className="rules-file-main">
+                      <div className="rules-file-name">
+                        <span>{f.label || fallback.label}</span>
+                        <code>{f.file || fallback.file}</code>
+                      </div>
+                      <div className="rules-file-sub">
+                        {f.exists
+                          ? `版本 v${f.version} · ${countText} · 更新于 ${f.updated || '—'}`
+                          : '未下载 · 点击右侧按钮从云端获取'}
+                      </div>
+                    </div>
+                    <div className="rules-file-side">
+                      <Tag tone={f.exists ? 'lime' : 'orange'}>{f.exists ? `v${f.version}` : '未下载'}</Tag>
+                      <button
+                        className="btn btn--ghost btn--sm"
+                        onClick={() => void syncRules(f.file || fallback.file)}
+                        disabled={rulesChecking || rulesFileBusy === (f.file || fallback.file)}
+                      >
+                        {rulesFileBusy === (f.file || fallback.file) ? <Spinner size={12} /> : <RefreshCw size={12} />} {f.exists ? '更新' : '下载'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-            <div className="rules-path">
-              <FolderOpen size={14} />
-              <code>{library.rulesDir}</code>
+            <div className="rules-note">
+              {library.allDownloaded
+                ? '三个规则文件均已下载到本地；启动时与每 6 小时自动检查版本更新，也可手动下载或更新单个文件。'
+                : '初始安装不内置规则文件，首次启动会自动从云端下载；若网络不可用，可稍后手动点击「下载 / 更新全部规则」。'}
+              {library.lastSyncAt ? ` 上次同步：${formatDateTime(library.lastSyncAt)}` : ' 尚未同步云端规则。'}
             </div>
-            <div className="rules-note">{library.note}</div>
             <div className="rules-actions">
+              <button className="btn btn--primary btn--sm" onClick={() => void syncRules()} disabled={rulesChecking || rulesFileBusy !== null}>{rulesChecking ? <Spinner size={13} /> : <RefreshCw size={14} />} 下载 / 更新全部规则</button>
+              <button className="btn btn--ghost btn--sm" onClick={() => void reloadRules()} disabled={rulesBusy}>{rulesBusy ? <Spinner size={13} /> : <RefreshCw size={14} />} 重新加载规则</button>
               <button className="btn btn--ghost btn--sm" onClick={() => void openTarget('rules', '规则目录')}><FolderOpen size={14} /> 打开规则目录</button>
               <button className="btn btn--ghost btn--sm" onClick={() => void openTarget('data', '数据目录')}><Database size={14} /> 打开数据目录</button>
-              <button className="btn btn--ghost btn--sm" onClick={() => void reloadRules()} disabled={rulesBusy}>{rulesBusy ? <Spinner size={13} /> : <RefreshCw size={14} />} 重新加载规则</button>
               <button className="btn btn--ghost btn--sm" onClick={() => void openTarget('ms-settings:', 'Windows 设置')}><ExternalLink size={14} /> Windows 设置</button>
             </div>
           </div>
@@ -468,7 +531,7 @@ export default function SettingsPage({ ctx }: { ctx: AppCtx }) {
               <div><Check size={14} /> <span><b>架构：</b>Rust 原生后端 + WebView2 轻量前端（内嵌资源，无本地端口）+ SQLite 备份库 + 可编辑 JSON 规则</span></div>
               <div><Check size={14} /> <span><b>低占用：</b>不做每秒全量进程扫描；事件触发增量核对，UI 仅接收变化量；监控线程与优化线程隔离</span></div>
               <div><Check size={14} /> <span><b>可逆：</b>注册表 / 启动项 / DNS（IPv4 & IPv6）/ 网络调优 / 隐私 / GPU 更改写入前备份，支持逐项与一键还原</span></div>
-              <div><Check size={14} /> <span><b>隐私：</b>全部配置、备份与日志仅保存在本机；仅访问更新服务（HTTPS）以检查/下载更新，以及在你点击 DNS 测速时向所选公共 DNS 发送查询，不收集或上传任何个人数据</span></div>
+              <div><Check size={14} /> <span><b>隐私：</b>全部配置、备份与日志仅保存在本机；仅访问更新服务（HTTPS）以检查/下载更新与同步游戏识别规则，以及在你点击 DNS 测速时向所选公共 DNS 发送查询，不收集或上传任何个人数据</span></div>
             </div>
             <div className="about-foot">
               <span><SettingsIcon size={13} /> 数据目录：%LOCALAPPDATA%\Minima</span>

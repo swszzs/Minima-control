@@ -16,11 +16,13 @@ pub struct Modules {
     pub gpu: bool,
     pub memory: bool,
     pub network: bool,
+    pub winupdate: bool,
 }
 
 impl Default for Modules {
     fn default() -> Self {
-        Modules { monitor: true, game: true, startup: true, cleanup: true, debloat: true, gpu: true, memory: true, network: true }
+        // 功能模块默认全部开启；其余开关默认关闭，点击「一键推荐设置」后再按推荐开启
+        Modules { monitor: true, game: true, startup: true, cleanup: true, debloat: true, gpu: true, memory: true, network: true, winupdate: true }
     }
 }
 
@@ -36,6 +38,7 @@ pub struct OverlayConfig {
 impl Default for OverlayConfig {
     fn default() -> Self {
         OverlayConfig {
+            // 开关默认关闭；位置、指标与不透明度采用推荐预设，开启后即为推荐外观
             enabled: false,
             position: "top-right".into(),
             metrics: vec!["cpu".into(), "gpu".into(), "ram".into(), "fps".into(), "temp".into(), "cpupower".into(), "gpupower".into()],
@@ -59,14 +62,14 @@ pub struct GameStrategy {
 impl Default for GameStrategy {
     fn default() -> Self {
         GameStrategy {
-            ecoqos_background: true,
-            high_perf_power: true,
-            pause_maintenance: true,
+            // 开关默认全部关闭，点击「一键推荐设置」后按推荐开启
+            ecoqos_background: false,
+            high_perf_power: false,
+            pause_maintenance: false,
             mute_notifications: false,
-            // 默认不自动写入永久 GPU 偏好，避免在用户未确认时改动注册表；可在游戏模式策略中手动开启
             gpu_preference: false,
             disable_fso: false,
-            boost_foreground: true,
+            boost_foreground: false,
         }
     }
 }
@@ -83,6 +86,11 @@ pub struct Settings {
     pub background_ecoqos: bool,
     pub auto_maintenance: bool,
     pub maintenance_interval_min: u64,
+    pub auto_memory_clean: bool,
+    pub memory_clean_threshold: u32,
+    pub memory_clean_interval_min: u64,
+    pub memory_clean_methods: Vec<String>,
+    pub last_memory_clean: u64,
     pub game: GameStrategy,
     pub cleanup_categories: Vec<String>,
     pub created_power_plan: String,
@@ -90,21 +98,28 @@ pub struct Settings {
     pub recommended_applied_at: u64,
     pub update_feed_url: String,
     pub auto_update: bool,
+    /// 是否由 Minima 暂停 Windows 更新并自动续期到 9999-12-31
+    pub windows_update_paused: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             modules: Modules::default(),
-            // 默认开启开机自启动，用户可在设置页手动关闭
+            // 必要开关默认开启；其余优化类开关默认关闭，点击「一键推荐设置」后按推荐开启
             auto_start: true,
             launch_page: "dashboard".into(),
             confirm_dangerous: true,
             overlay: OverlayConfig::default(),
-            auto_game_mode: true,
+            auto_game_mode: false,
             background_ecoqos: false,
             auto_maintenance: false,
             maintenance_interval_min: 60,
+            auto_memory_clean: false,
+            memory_clean_threshold: 90,
+            memory_clean_interval_min: 30,
+            memory_clean_methods: Vec::new(),
+            last_memory_clean: 0,
             game: GameStrategy::default(),
             cleanup_categories: vec![
                 "userTemp".into(),
@@ -118,21 +133,33 @@ impl Default for Settings {
             created_power_plan: String::new(),
             last_maintenance: 0,
             recommended_applied_at: 0,
-            update_feed_url: "https://cos.swszz.cn/smallest_control/latest.json".into(),
+            // 更新源地址不在此明文保存，由内置端点模块在运行时提供
+            update_feed_url: String::new(),
             // 默认仅后台静默检查并提醒，由用户确认后再安装；需要全自动可在更新页手动开启
             auto_update: false,
+            // 暂停 Windows 更新属于优化开关，默认关闭，需在「更新管理」页手动开启
+            windows_update_paused: false,
         }
     }
 }
 
 impl Settings {
     pub fn clamp(&mut self) {
+        // 旧版本可能把更新源地址明文持久化在设置里，这里统一清理
+        self.update_feed_url.clear();
         if self.maintenance_interval_min < 15 {
             self.maintenance_interval_min = 15;
         }
         if self.maintenance_interval_min > 1440 {
             self.maintenance_interval_min = 1440;
         }
+        if self.memory_clean_threshold != 0 && !(50..=99).contains(&self.memory_clean_threshold) {
+            self.memory_clean_threshold = 90;
+        }
+        if self.memory_clean_interval_min != 0 && !(5..=1440).contains(&self.memory_clean_interval_min) {
+            self.memory_clean_interval_min = 30;
+        }
+        self.memory_clean_methods = crate::memory::sanitize_method_keys(&self.memory_clean_methods);
         self.overlay.opacity = self.overlay.opacity.clamp(0.5, 1.0);
         let valid = ["top-left", "top-right", "bottom-left", "bottom-right"];
         if !valid.contains(&self.overlay.position.as_str()) {
@@ -151,7 +178,7 @@ impl Settings {
         if self.overlay.metrics.len() > 8 {
             self.overlay.metrics.truncate(8);
         }
-        let pages = ["dashboard", "performance", "game", "startup", "cleanup", "debloat", "gpu", "memory", "network", "settings"];
+        let pages = ["dashboard", "performance", "game", "startup", "cleanup", "debloat", "gpu", "memory", "network", "winupdate", "update", "settings"];
         if !pages.contains(&self.launch_page.as_str()) {
             self.launch_page = "dashboard".into();
         }
@@ -232,7 +259,39 @@ mod tests {
         assert!(v["totalRamGb"].as_f64().unwrap() > 1.0, "json={v}");
         assert!(v["supportsThermal"].is_boolean());
         assert!(v["supportsNvidiaSmi"].is_boolean());
-        assert!(Settings::default().auto_start, "默认应开启开机自启动");
+        assert!(Settings::default().auto_start, "开机自启动默认开启");
+    }
+
+    #[test]
+    fn memory_clean_settings_defaults_and_clamp() {
+        let mut s = Settings::default();
+        assert!(!s.auto_memory_clean, "自动内存清理默认关闭");
+        assert!(!s.overlay.enabled, "桌面性能悬浮窗默认关闭");
+        assert!(!s.background_ecoqos, "后台能效默认关闭");
+        assert!(!s.auto_maintenance, "自动维护默认关闭");
+        assert!(!s.auto_game_mode, "自动识别游戏默认关闭");
+        assert!(!s.game.gpu_preference, "GPU 高性能偏好默认关闭");
+        assert!(!s.game.mute_notifications && !s.game.disable_fso, "谨慎项默认关闭");
+        assert!(!s.auto_update, "自动更新默认关闭");
+        assert!(s.auto_start && s.confirm_dangerous, "开机自启动与危险操作二次确认默认开启");
+        assert!(s.modules.monitor && s.modules.game && s.modules.memory && s.modules.network && s.modules.winupdate, "功能模块默认全部开启");
+        assert_eq!(s.memory_clean_threshold, 90);
+        assert_eq!(s.memory_clean_interval_min, 30);
+        assert!(s.memory_clean_methods.is_empty(), "清理方式开关默认关闭");
+        s.memory_clean_threshold = 10;
+        s.memory_clean_interval_min = 1;
+        s.memory_clean_methods = vec!["bad".into()];
+        s.clamp();
+        assert_eq!(s.memory_clean_threshold, 90);
+        assert_eq!(s.memory_clean_interval_min, 30);
+        let expected: Vec<String> = crate::memory::DEFAULT_MEMORY_METHODS.iter().map(|x| x.to_string()).collect();
+        assert_eq!(s.memory_clean_methods, expected);
+        // 允许显式关闭阈值/定时触发
+        s.memory_clean_threshold = 0;
+        s.memory_clean_interval_min = 0;
+        s.clamp();
+        assert_eq!(s.memory_clean_threshold, 0);
+        assert_eq!(s.memory_clean_interval_min, 0);
     }
 }
 
@@ -338,16 +397,28 @@ pub fn restore_reg_target(state: &AppState, root: RegRoot, subkey: &str, name: &
     Ok(false)
 }
 
-pub fn restore_change_inner(_state: &AppState, change: &crate::db::ChangeRecord) -> Result<(), String> {
+pub fn restore_change_inner(state: &AppState, change: &crate::db::ChangeRecord) -> Result<(), String> {
     match change.kind.as_str() {
         "reg" => {
             let (root, subkey, name) = winreg::parse_target(&change.target).ok_or_else(|| "无效的注册表备份目标".to_string())?;
-            if change.before.is_null() {
+            let result = if change.before.is_null() {
                 winreg::delete_value(root, &subkey, &name)
             } else {
                 let v: RegValue = serde_json::from_value(change.before.clone()).map_err(|e| format!("备份数据损坏: {e}"))?;
                 winreg::set(root, &subkey, &name, &v)
+            };
+            // 从「设置与还原」还原 Windows 更新相关注册表时，同步关闭自动续期开关，避免还原后又被自动写回
+            if result.is_ok()
+                && (subkey.eq_ignore_ascii_case(crate::winupdate::UX_KEY)
+                    || subkey.eq_ignore_ascii_case(crate::winupdate::POLICY_AU_KEY))
+            {
+                let mut s = state.settings_snapshot();
+                if s.windows_update_paused {
+                    s.windows_update_paused = false;
+                    state.save_settings(&s);
+                }
             }
+            result
         }
         "startup_file" => {
             let original = std::path::PathBuf::from(&change.target);
@@ -373,6 +444,18 @@ pub fn restore_change_inner(_state: &AppState, change: &crate::db::ChangeRecord)
             let data: Data = serde_json::from_value(change.before.clone()).map_err(|e| format!("启动项备份损坏: {e}"))?;
             let root = RegRoot::parse(&data.root).ok_or_else(|| "无效的根键".to_string())?;
             winreg::delete_value(root, &data.subkey, &disabled_name)?;
+            winreg::set(root, &data.subkey, &data.name, &data.value)
+        }
+        "run_once_remove" => {
+            #[derive(Deserialize)]
+            struct Data {
+                root: String,
+                subkey: String,
+                name: String,
+                value: RegValue,
+            }
+            let data: Data = serde_json::from_value(change.before.clone()).map_err(|e| format!("RunOnce 备份损坏: {e}"))?;
+            let root = RegRoot::parse(&data.root).ok_or_else(|| "无效的根键".to_string())?;
             winreg::set(root, &data.subkey, &data.name, &data.value)
         }
         "dns" => {
