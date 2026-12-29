@@ -1,3 +1,4 @@
+//! 本地 SQLite：设置、更改记录、会话、日志。
 use std::sync::Mutex;
 
 use rusqlite::{params, Connection};

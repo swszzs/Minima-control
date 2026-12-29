@@ -1,3 +1,4 @@
+//! 应用配置模型（模块开关 / 悬浮窗 / 游戏策略）与能力探测。
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

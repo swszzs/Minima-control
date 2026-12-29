@@ -1,3 +1,4 @@
+//! 内存占用、工作集修剪与待机列表清理。
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::Arc;

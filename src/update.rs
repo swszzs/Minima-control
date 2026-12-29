@@ -1,3 +1,4 @@
+//! 软件更新检查、校验与回滚。
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 

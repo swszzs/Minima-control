@@ -1,3 +1,4 @@
+//! 桌面悬浮窗。
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};

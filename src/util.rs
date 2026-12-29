@@ -1,3 +1,4 @@
+//! 路径、注册表、HTTP、提权等公共工具。
 use std::ffi::{c_void, OsStr};
 use std::os::windows::process::CommandExt;
 use std::os::windows::ffi::OsStrExt;

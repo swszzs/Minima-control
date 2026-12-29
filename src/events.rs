@@ -1,3 +1,4 @@
+//! 应用事件定义与后台事件转发。
 use serde_json::Value;
 
 #[derive(Debug, Clone)]

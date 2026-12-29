@@ -1,3 +1,4 @@
+//! 游戏识别、游戏模式切换与帧率采集。
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::sync::Arc;

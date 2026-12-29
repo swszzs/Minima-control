@@ -1,3 +1,4 @@
+//! 清理规则与安全删除。
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 

@@ -1,3 +1,4 @@
+//! 注册表读写封装。
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{

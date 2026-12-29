@@ -1,3 +1,4 @@
+//! 预装应用卸载与隐私项。
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 

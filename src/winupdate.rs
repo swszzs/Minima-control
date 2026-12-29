@@ -1,3 +1,4 @@
+//! Windows 更新暂停与恢复。
 use serde_json::{json, Value};
 
 use crate::core::{set_dword_backup, set_string_backup};

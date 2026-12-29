@@ -1,3 +1,4 @@
+//! 网卡、DNS 预设与 TCP 栈调优。
 use std::ffi::CStr;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::os::windows::process::CommandExt;

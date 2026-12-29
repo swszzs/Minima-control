@@ -1,3 +1,4 @@
+//! 程序入口：窗口、消息循环、IPC 路由、单实例。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cleanup;

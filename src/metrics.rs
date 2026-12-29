@@ -1,3 +1,4 @@
+//! 性能指标采集（CPU / 内存 / 磁盘 / 网络 / 温度）。
 use std::os::windows::process::CommandExt;
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader};

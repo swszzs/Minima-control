@@ -1,3 +1,4 @@
+//! IPC 命令分发、事件推送与健康评分。
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;

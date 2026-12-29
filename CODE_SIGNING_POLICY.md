@@ -1,6 +1,8 @@
-# 代码签名策略 / Code signing policy
+# 代码签名策略
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+[简体中文](CODE_SIGNING_POLICY.md) · [English](CODE_SIGNING_POLICY.en.md)
+
+免费代码签名由 [SignPath.io](https://about.signpath.io/) 提供，证书由 [SignPath Foundation](https://signpath.org/) 签发。
 
 本策略适用于本项目在 GitHub Releases 上发布的 Windows 二进制文件。
 

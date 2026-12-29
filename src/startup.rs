@@ -1,3 +1,4 @@
+//! 启动项、服务与驱动管理。
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;

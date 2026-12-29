@@ -1,3 +1,4 @@
+//! 显卡信息、HAGS、FSO、GPU 偏好。
 use std::path::Path;
 
 use serde::Serialize;

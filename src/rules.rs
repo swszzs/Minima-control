@@ -1,3 +1,4 @@
+//! 规则库加载、云端同步与本地缓存。
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;

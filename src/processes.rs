@@ -1,3 +1,4 @@
+//! 进程扫描与 EcoQoS 效率模式接管。
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::mem::size_of;

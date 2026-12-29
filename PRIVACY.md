@@ -1,18 +1,25 @@
 # 隐私政策
 
-> **English summary** — Minima Console runs entirely on the local device. It does not collect telemetry. The only network requests are an update check and a game-rules sync against built-in private HTTPS endpoints (not published in source, docs, or UI), which transmit no personal data (only the standard HTTPS request headers, including your IP address, as with any network request). No account, no analytics, no crash reporting, no advertising SDK.
+[简体中文](PRIVACY.md) · [English](PRIVACY.en.md)
 
-Minima 在本地运行。除下列明确说明的唯一一种情况外，程序**不会把任何信息传输到其他联网系统**。
+Minima 在本地运行，不收集遥测，不上报任何数据。仅有的两类出站请求如下，除此之外程序**不会把任何信息传输到其他联网系统**。
 
-## 唯一的出站请求
+## 出站请求
 
-程序启动后会自动发起 `HTTPS GET`，用于检查新版本与同步游戏识别规则。请求地址为内置的私有固定地址（编码保存在程序中，不在源码、文档或界面中明文展示）：
+程序启动后会自动发起 `HTTPS GET`，以及此后每 6 小时一次的规则同步请求。请求地址为内置的私有固定地址（编码保存在程序中，不在源码、文档或界面中明文展示）：
 
 - 传输内容：仅标准 HTTP 请求头（包含你的 IP 地址，这是任何联网请求都无法避免的）
 - 不包含：设备名、用户名、硬件信息、使用习惯、安装的软件列表、任何遥测或统计 ID
 - 承载它的服务器只会看到一次普通文件请求，不做跨请求的画像
 
-这两个请求分别是「检查更新」与「游戏识别规则自动更新」功能本身的需要（规则同步仅当云端 `version` 高于本地时覆盖内置规则，并保留用户自定义规则）；若直接断网使用，程序不会产生任何网络流量。
+两类请求分别服务于：
+
+| 请求 | 用途 | 说明 |
+| :--- | :--- | :--- |
+| 检查更新 | 新版本检查与提示 | 默认只提示，自动下载安装默认关闭 |
+| 同步游戏识别规则 | 更新 `%LOCALAPPDATA%\Minima\rules\` 下的规则文件 | 仅当云端 `version` 高于本地时覆盖内置规则，并保留用户自定义规则 |
+
+若直接断网使用，程序不会产生任何网络流量。
 
 ## 不上传的内容
 

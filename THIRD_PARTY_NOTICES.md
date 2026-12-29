@@ -1,11 +1,13 @@
 # 第三方组件声明
 
+[简体中文](THIRD_PARTY_NOTICES.md) · [English](THIRD_PARTY_NOTICES.en.md)
+
 本项目自身代码以 [MIT](LICENSE) 许可发布。发布包中同时包含下列第三方组件，其版权归各自作者所有，并遵循各自的许可条款。
 
 | 组件 | 版本 | 用途 | 许可 | 分发方式 |
 | --- | --- | --- | --- | --- |
-| [PresentMon](https://github.com/GameTechDev/PresentMon) | 2.6.1 (Intel) | 采集帧率与帧呈现延迟 | MIT | 编译期通过 `include_bytes!` 嵌入 `Minima.exe`，运行时释放到 `%LOCALAPPDATA%\Minima\tools\` 并调用 |
-| WebView2Loader.dll | Microsoft WebView2 SDK | 加载 WebView2 运行时以渲染界面 | Microsoft 可分发组件条款 | 随安装包释放到程序目录 |
+| [PresentMon](https://github.com/GameTechDev/PresentMon)（`assets/PresentMon.exe`） | 2.6.1 (Intel) | 采集帧率与帧呈现延迟 | MIT | 编译期通过 `include_bytes!` 嵌入 `Minima.exe`，运行时释放到 `%LOCALAPPDATA%\Minima\tools\` 并调用 |
+| `assets/WebView2Loader.dll` | Microsoft WebView2 SDK | 加载 WebView2 运行时以渲染界面 | Microsoft 可分发组件条款 | 随安装包释放到程序目录 |
 | WebView2 Runtime | 系统组件 | Chromium 内核渲染 | Microsoft 条款 | 使用系统已安装的运行时，不随包分发 |
 
 ## Rust / npm 依赖
