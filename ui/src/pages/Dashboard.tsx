@@ -16,7 +16,7 @@ import {
   Thermometer,
   Wrench,
   Zap,
-} from 'lucide-react';
+} from '../components/icons';
 import type { AppCtx } from '../ctx';
 import { RadialGauge, Sparkline } from '../components/charts';
 import { Panel, PageHead, ProgressBar, RecommendButton, Tag, Toggle } from '../components/ui';
@@ -43,6 +43,7 @@ export default function Dashboard({ ctx }: { ctx: AppCtx }) {
   const strategy = settings.game;
   const strategyItems: { label: string; on: boolean }[] = [
     { label: '后台 EcoQoS', on: strategy.ecoqosBackground },
+    { label: '内存管控', on: strategy.memoryTrim },
     { label: '高性能电源', on: strategy.highPerfPower },
     { label: '暂停维护', on: strategy.pauseMaintenance },
     { label: '静音通知', on: strategy.muteNotifications },

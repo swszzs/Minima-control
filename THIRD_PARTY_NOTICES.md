@@ -12,7 +12,7 @@
 
 ## Rust / npm 依赖
 
-构建时通过 Cargo 与 npm 引入的库（`wry`、`tao`、`rusqlite`、`sysinfo`、`windows-sys`、`serde`、`include_dir`、`embed-resource`、React、Vite、lucide-react 等）**不会以独立文件形式分发**，其代码被静态链接或打包进产物。完整清单及版本见：
+构建时通过 Cargo 与 npm 引入的库（`wry`、`tao`、`rusqlite`、`sysinfo`、`windows-sys`、`serde`、`include_dir`、`embed-resource`、React、Vite 等）**不会以独立文件形式分发**，其代码被静态链接或打包进产物。完整清单及版本见：
 
 - `Cargo.lock`
 - `ui/package-lock.json`
@@ -25,4 +25,4 @@
 
 ## 图标与视觉素材
 
-`assets/minima.ico` 为本项目自制。
+`assets/minima.ico`、品牌标识 `LogoMark` 以及界面图标集（`ui/src/components/icons.tsx`）均为本项目自制，无第三方图标素材。

@@ -1,27 +1,31 @@
 import React, { useId } from 'react';
 
+/**
+ * Minima 品牌标识 —— 圆头圆角的渐变 "M" 字标 + 薄荷色圆点（Minima 控制台）。
+ * 应用内直接展示裸字标；系统图标（favicon / ico / 窗口图标）为同一字标嵌于
+ * 暗色玻璃质感圆角底板（紫→品红细描边 + 柔光）。几何与 scripts/gen_icon.py、src/main.rs 同源（64 网格）。
+ */
 export function LogoMark({ size = 30, className = '' }: { size?: number; className?: string }) {
   const rawId = useId().replace(/[^a-zA-Z0-9]/g, '');
-  const gid = `minima-grad-${rawId}`;
+  const gid = `minima-m-${rawId}`;
   return (
     <svg className={`logo-svg ${className}`} width={size} height={size} viewBox="0 0 64 64" aria-hidden="true">
       <defs>
-        <linearGradient id={gid} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#7c3aed" />
-          <stop offset="0.55" stopColor="#c084fc" />
-          <stop offset="1" stopColor="#ff4fd8" />
+        <linearGradient id={gid} gradientUnits="userSpaceOnUse" x1="15.4" y1="16" x2="48.6" y2="44">
+          <stop offset="0" stopColor="#8b7bff" />
+          <stop offset="0.55" stopColor="#b878ff" />
+          <stop offset="1" stopColor="#ff5fd2" />
         </linearGradient>
       </defs>
-      <rect x="2.5" y="2.5" width="59" height="59" rx="14" fill={`url(#${gid})`} />
       <path
-        d="M17.3 45.4V19.8L32 36.5L46.7 19.8V45.4"
+        d="M15.4 44.6V17.6L32 34.6L48.6 17.6V44.6"
         fill="none"
-        stroke="#ffffff"
-        strokeWidth="6"
+        stroke={`url(#${gid})`}
+        strokeWidth="8.4"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      <circle cx="32" cy="51.5" r="2.7" fill="#ffffff" />
+      <circle cx="32" cy="51.6" r="3" fill="#5eead4" />
     </svg>
   );
 }

@@ -353,18 +353,21 @@ fn is_per_user_instance(name: &str) -> bool {
 
 pub fn list_services(state: &AppState) -> Vec<StartupItem> {
     let base = "SYSTEM\\CurrentControlSet\\Services";
-    let rules = state.rules.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let rules_guard = state.rules.read().unwrap_or_else(|e| e.into_inner());
+    let rules = &*rules_guard;
     let mut out = Vec::new();
     for name in winreg::enum_subkeys(RegRoot::HKLM, base) {
         if is_per_user_instance(&name) {
             continue;
         }
-        let key = format!("{base}\\{name}");
-        let Some(start) = winreg::get_dword(RegRoot::HKLM, &key, "Start") else { continue };
-        let ty = winreg::get_dword(RegRoot::HKLM, &key, "Type").unwrap_or(0x10);
+        let key_path = format!("{base}\\{name}");
+        // 每个服务只打开一次注册表键，避免 4 次独立 Open/Close（枚举 400+ 服务时差距明显）
+        let Some(key) = winreg::RegKey::open(RegRoot::HKLM, &key_path) else { continue };
+        let Some(start) = key.get_dword("Start") else { continue };
+        let ty = key.get_dword("Type").unwrap_or(0x10);
         let is_driver = (ty & 0x0F) != 0 && (ty & 0xF0) == 0;
-        let image = winreg::get_string(RegRoot::HKLM, &key, "ImagePath").unwrap_or_default();
-        let raw_display = winreg::get_string(RegRoot::HKLM, &key, "DisplayName").unwrap_or_default();
+        let image = key.get_string("ImagePath").unwrap_or_default();
+        let raw_display = key.get_string("DisplayName").unwrap_or_default();
         let display = if raw_display.is_empty() || raw_display.starts_with('@') {
             // 尝试读取 LocalizedString 资源太慢，回退到服务名
             name.clone()
@@ -441,7 +444,20 @@ pub fn list_all(state: &AppState) -> Vec<StartupItem> {
 }
 
 fn find_item(state: &AppState, id: &str) -> Option<StartupItem> {
-    list_all(state).into_iter().find(|i| i.id == id)
+    // 按 ID 前缀只枚举对应来源，切换启动项时无需完整枚举全部服务与驱动
+    let mut out = Vec::new();
+    if id.starts_with("run|") {
+        list_run_items(state, &mut out);
+    } else if id.starts_with("file|") {
+        list_startup_folders(state, &mut out);
+    } else if id.starts_with("uwp|") {
+        list_uwp_tasks(&mut out);
+    } else if id.starts_with("explorer|") || id.starts_with("winlogon|") || id.starts_with("printmonitor|") {
+        list_other_entries(&mut out);
+    } else {
+        return list_all(state).into_iter().find(|i| i.id == id);
+    }
+    out.into_iter().find(|i| i.id == id)
 }
 
 fn quarantine_startup_file(state: &AppState, path: &Path) -> Result<PathBuf, String> {
@@ -568,13 +584,14 @@ fn toggle_service_like(state: &AppState, id: &str, enabled: bool, is_driver: boo
     if name.is_empty() {
         return Err("无效的服务 ID".into());
     }
-    let rules = state.rules.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let rules = state.rules.read().unwrap_or_else(|e| e.into_inner());
     if is_driver && rules.driver_whitelisted(name) {
         return Err("该驱动在保护白名单中，禁止禁用".into());
     }
     if !is_driver && rules.service_whitelisted(name) {
         return Err("该服务为系统核心服务，已在白名单中保护，禁止禁用".into());
     }
+    drop(rules);
     let key = format!("SYSTEM\\CurrentControlSet\\Services\\{}", name);
     let current = winreg::get_dword(RegRoot::HKLM, &key, "Start").ok_or_else(|| "服务不存在".to_string())?;
     if is_driver && (current == 0 || current == 1) && !enabled {

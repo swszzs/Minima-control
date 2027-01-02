@@ -333,10 +333,12 @@ pub fn sanitize_dns6(server: &str) -> Option<String> {
 }
 
 pub fn exe_name(path: &str) -> String {
-    PathBuf::from(path)
-        .file_name()
-        .map(|s| s.to_string_lossy().to_lowercase())
-        .unwrap_or_default()
+    // 热路径（进程对账、前台检测）避免构造 PathBuf：直接取最后一个分隔符之后并转小写
+    let base = match path.rfind(|c| c == '\\' || c == '/') {
+        Some(i) => &path[i + 1..],
+        None => path,
+    };
+    base.to_lowercase()
 }
 
 #[cfg(test)]

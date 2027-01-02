@@ -44,7 +44,10 @@ use crate::commands::Emit;
 use crate::events::AppEvent;
 use crate::state::AppState;
 
-static ASSETS: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/ui/web");
+// 前端构建产物（预压缩版，由 ui/vite.config.ts 的 embedCompressed 插件生成）：
+// 每个文件在 web-embed/ 中保存为 `<原名>.z`（zlib/DEFLATE），内嵌体积约为原始产物的 1/3；
+// 收到请求时在 Rust 侧解压后返回明文（WebView2 不会对自定义协议的响应做 Content-Encoding 解码）。
+static ASSETS: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/ui/web-embed");
 
 enum WorkerMsg {
     Ipc(String),
@@ -81,10 +84,34 @@ fn mime_for(path: &str) -> &'static str {
 const APP_ORIGIN: &str = "http://app.localhost";
 const APP_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; frame-src 'none'; media-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'";
 
+/// 单文件解压上限（防止异常数据导致超大内存占用）；当前最大产物约 230 KB
+const ASSET_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// 解压后的前端资源缓存：每个内嵌文件只解压一次，整个进程生命周期复用（资源总量 < 1 MB）
+fn decoded_asset(file: &include_dir::File<'static>) -> Option<&'static [u8]> {
+    static CACHE: std::sync::OnceLock<Mutex<std::collections::HashMap<String, &'static [u8]>>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let key = file.path().to_string_lossy().to_string();
+    if let Ok(map) = cache.lock() {
+        if let Some(bytes) = map.get(&key) {
+            return Some(*bytes);
+        }
+    }
+    let body = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(file.contents(), ASSET_MAX_BYTES).ok()?;
+    let leaked: &'static [u8] = Box::leak(body.into_boxed_slice());
+    if let Ok(mut map) = cache.lock() {
+        map.insert(key, leaked);
+    }
+    Some(leaked)
+}
+
 fn serve_asset(req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     let path = req.uri().path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
-    let file = ASSETS.get_file(path).or_else(|| if !path.contains('.') { ASSETS.get_file("index.html") } else { None });
+    // 产物统一以 `<path>.z` 存储；对无扩展名的前端路由回退到入口页 index.html.z
+    let file = ASSETS
+        .get_file(format!("{path}.z"))
+        .or_else(|| if !path.contains('.') { ASSETS.get_file("index.html.z") } else { None });
     // 带内容哈希的构建产物可长期缓存；index.html 等入口文件保持 no-store
     let cache_control = if path.starts_with("assets/") && path.contains('-') {
         "public, max-age=31536000, immutable"
@@ -92,15 +119,23 @@ fn serve_asset(req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         "no-store"
     };
     match file {
-        Some(f) => Response::builder()
-            .status(200)
-            .header("Content-Type", mime_for(path))
-            .header("Cache-Control", cache_control)
-            .header("Content-Security-Policy", APP_CSP)
-            .header("X-Content-Type-Options", "nosniff")
-            .header("Referrer-Policy", "no-referrer")
-            .body(Cow::Borrowed(f.contents()))
-            .unwrap_or_else(|_| Response::new(Cow::Borrowed(&b"error"[..]))),
+        Some(f) => match decoded_asset(f) {
+            Some(body) => Response::builder()
+                .status(200)
+                .header("Content-Type", mime_for(path))
+                .header("Cache-Control", cache_control)
+                .header("Content-Security-Policy", APP_CSP)
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Referrer-Policy", "no-referrer")
+                .body(Cow::Borrowed(body))
+                .unwrap_or_else(|_| Response::new(Cow::Borrowed(&b"error"[..]))),
+            None => Response::builder()
+                .status(500)
+                .header("Content-Type", "text/plain; charset=utf-8")
+                .header("X-Content-Type-Options", "nosniff")
+                .body(Cow::Borrowed(&b"Asset Decode Error"[..]))
+                .unwrap(),
+        },
         None => Response::builder()
             .status(404)
             .header("Content-Type", "text/plain; charset=utf-8")
@@ -130,7 +165,49 @@ fn show_startup_error(message: &str) {
     }
 }
 
-fn sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+const ICON_PLATE_STOPS: [(f32, [f32; 3]); 3] = [
+    (0.0, [33.0, 29.0, 85.0]),
+    (0.5, [19.0, 16.0, 56.0]),
+    (1.0, [11.0, 9.0, 34.0]),
+];
+const ICON_RIM_STOPS: [(f32, [f32; 3]); 3] = [
+    (0.0, [154.0, 140.0, 255.0]),
+    (0.55, [183.0, 125.0, 255.0]),
+    (1.0, [255.0, 106.0, 217.0]),
+];
+const ICON_M_POINTS: [(f32, f32); 5] = [
+    (15.4, 44.6),
+    (15.4, 17.6),
+    (32.0, 34.6),
+    (48.6, 17.6),
+    (48.6, 44.6),
+];
+const ICON_M_GRAD_STOPS: [(f32, [f32; 3]); 3] = [
+    (0.0, [139.0, 123.0, 255.0]),
+    (0.55, [184.0, 120.0, 255.0]),
+    (1.0, [255.0, 95.0, 210.0]),
+];
+
+fn icon_stops(stops: &[(f32, [f32; 3])], t: f32) -> [f32; 3] {
+    let t = t.clamp(0.0, 1.0);
+    for i in 0..stops.len() - 1 {
+        let (t0, c0) = stops[i];
+        let (t1, c1) = stops[i + 1];
+        if t <= t1 {
+            let k = (t - t0) / (t1 - t0);
+            return [c0[0] + (c1[0] - c0[0]) * k, c0[1] + (c1[1] - c0[1]) * k, c0[2] + (c1[2] - c0[2]) * k];
+        }
+    }
+    stops[stops.len() - 1].1
+}
+
+fn icon_sd_round_rect(x: f32, y: f32, hw: f32, r: f32) -> f32 {
+    let dx = (x - 0.5).abs() - hw + r;
+    let dy = (y - 0.5).abs() - hw + r;
+    (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() + dx.max(dy).min(0.0) - r
+}
+
+fn icon_sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     let vx = bx - ax;
     let vy = by - ay;
     let wx = px - ax;
@@ -140,36 +217,61 @@ fn sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     ((px - (ax + t * vx)).powi(2) + (py - (ay + t * vy)).powi(2)).sqrt()
 }
 
+fn icon_m_dist(gx: f32, gy: f32) -> f32 {
+    let mut md = f32::MAX;
+    for i in 0..ICON_M_POINTS.len() - 1 {
+        let a = ICON_M_POINTS[i];
+        let b = ICON_M_POINTS[i + 1];
+        md = md.min(icon_sd_segment(gx, gy, a.0, a.1, b.0, b.1));
+    }
+    md
+}
+
+fn icon_glyph_pixel(gx: f32, gy: f32) -> Option<[f32; 3]> {
+    if icon_m_dist(gx, gy) <= 4.2 {
+        let (vx, vy) = (33.2f32, 28.0f32);
+        let t = ((gx - 15.4) * vx + (gy - 16.0) * vy) / (vx * vx + vy * vy);
+        return Some(icon_stops(&ICON_M_GRAD_STOPS, t));
+    }
+    if ((gx - 32.0).powi(2) + (gy - 51.6).powi(2)).sqrt() <= 3.0 {
+        return Some([94.0, 234.0, 212.0]);
+    }
+    None
+}
+
+// 与 ui/src/components/Logo.tsx、scripts/gen_icon.py 同源的窗口图标采样：
+// 暗色圆角玻璃底板（靛紫渐变 + 紫色柔光 + 紫→品红细描边）+ 圆头渐变 "M" + 薄荷色圆点
 fn icon_sample(x: f32, y: f32) -> [f32; 4] {
-    // 圆角矩形 SDF
-    let (cx, cy, hw, hh, r) = (0.5f32, 0.5f32, 0.46f32, 0.46f32, 0.22f32);
-    let dx = (x - cx).abs() - hw + r;
-    let dy = (y - cy).abs() - hh + r;
-    let d = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() + dx.max(dy).min(0.0) - r;
-    if d > 0.0 {
+    let sd = icon_sd_round_rect(x, y, 28.5 / 64.0, 19.0 / 64.0) * 64.0;
+    if sd > 0.0 {
         return [0.0, 0.0, 0.0, 0.0];
     }
-    let t = ((x + y) * 0.5).clamp(0.0, 1.0);
-    let (r0, g0, b0) = if t < 0.55 {
-        let k = t / 0.55;
-        (124.0 + (192.0 - 124.0) * k, 58.0 + (132.0 - 58.0) * k, 237.0 + (252.0 - 237.0) * k)
-    } else {
-        let k = (t - 0.55) / 0.45;
-        (192.0 + (255.0 - 192.0) * k, 132.0 + (95.0 - 132.0) * k, 252.0 + (200.0 - 252.0) * k)
-    };
-    let pts = [(0.27f32, 0.71f32), (0.27, 0.31), (0.50, 0.57), (0.73, 0.31), (0.73, 0.71)];
-    let mut md = f32::MAX;
-    for i in 0..pts.len() - 1 {
-        let a = pts[i];
-        let b = pts[i + 1];
-        md = md.min(sd_segment(x, y, a.0, a.1, b.0, b.1));
+    let (px, py) = (x * 64.0, y * 64.0);
+    // 底板渐变
+    let mut c = icon_stops(&ICON_PLATE_STOPS, (((px - 3.5) / 57.0) * 0.4 + (py - 3.5) / 57.0) / 1.16);
+    // 字标后方的紫色柔光
+    let hd = ((px - 32.0).powi(2) + (py - 31.0).powi(2)).sqrt() / 23.0;
+    if hd < 1.0 {
+        let ha = if hd <= 0.6 { 0.42 + (0.12 - 0.42) * (hd / 0.6) } else { 0.12 * (1.0 - (hd - 0.6) / 0.4) };
+        let h = [124.0, 107.0, 255.0];
+        for i in 0..3 {
+            c[i] += (h[i] - c[i]) * ha;
+        }
     }
-    let dot = ((x - 0.5).powi(2) + (y - 0.805).powi(2)).sqrt() - 0.042;
-    if md <= 0.047 || dot <= 0.0 {
-        [255.0, 255.0, 255.0, 255.0]
-    } else {
-        [r0, g0, b0, 255.0]
+    // 细描边（紫 → 品红）
+    if (sd + 0.8).abs() <= 0.65 {
+        let rc = icon_stops(&ICON_RIM_STOPS, (px + py - 8.6) / 110.8);
+        for i in 0..3 {
+            c[i] += (rc[i] - c[i]) * 0.8;
+        }
     }
+    // 字标（缩放入底板）
+    let gx = (px - 6.4) / 0.8;
+    let gy = (py - 4.9) / 0.8;
+    if let Some(g) = icon_glyph_pixel(gx, gy) {
+        c = g;
+    }
+    [c[0], c[1], c[2], 255.0]
 }
 
 fn make_icon() -> Option<Icon> {
@@ -204,8 +306,82 @@ fn make_icon() -> Option<Icon> {
     Icon::from_rgba(rgba, size, size).ok()
 }
 
-fn dark_titlebar(window: &tao::window::Window) {
-    let hwnd = window.hwnd() as windows_sys::Win32::Foundation::HWND;
+/// 窗口隐藏到托盘/最小化后回收本进程与所属 WebView2 子进程的工作集，降低托盘常驻内存占用（页面按需换回）
+fn trim_own_working_set() {
+    unsafe {
+        let handle = windows_sys::Win32::System::Threading::GetCurrentProcess();
+        let _ = windows_sys::Win32::System::Threading::SetProcessWorkingSetSize(handle, usize::MAX, usize::MAX);
+    }
+    trim_webview_children();
+}
+
+/// 仅回收本程序直接/间接派生的 msedgewebview2.exe 工作集，不触碰其他应用或本程序拉起的临时工具进程
+fn trim_webview_children() {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, SetProcessWorkingSetSize, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
+    };
+
+    fn is_webview_exe(buf: &[u16]) -> bool {
+        const TARGET: &[u8] = b"msedgewebview2.exe";
+        let mut len = 0usize;
+        while len < buf.len() && len < TARGET.len() && buf[len] != 0 {
+            len += 1;
+        }
+        if len != TARGET.len() {
+            return false;
+        }
+        buf[..len].iter().zip(TARGET).all(|(c, b)| *c < 128 && ((*c as u8) | 0x20) == *b)
+    }
+
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap.is_null() || snap == INVALID_HANDLE_VALUE {
+            return;
+        }
+        let mut entries: Vec<(u32, u32, bool)> = Vec::new();
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = Process32FirstW(snap, &mut entry) != 0;
+        while ok {
+            entries.push((entry.th32ProcessID, entry.th32ParentProcessID, is_webview_exe(&entry.szExeFile)));
+            ok = Process32NextW(snap, &mut entry) != 0;
+        }
+        CloseHandle(snap);
+
+        let mut queue: Vec<u32> = vec![std::process::id()];
+        let mut targets: Vec<u32> = Vec::new();
+        let mut visited = 0usize;
+        while let Some(parent) = queue.pop() {
+            if visited > 512 {
+                break;
+            }
+            for (pid, ppid, is_wv) in &entries {
+                if *ppid == parent && *pid != parent {
+                    visited += 1;
+                    if *is_wv && !targets.contains(pid) {
+                        targets.push(*pid);
+                    }
+                    if !queue.contains(pid) {
+                        queue.push(*pid);
+                    }
+                }
+            }
+        }
+        for pid in targets {
+            let h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if !h.is_null() {
+                let _ = SetProcessWorkingSetSize(h, usize::MAX, usize::MAX);
+                CloseHandle(h);
+            }
+        }
+    }
+}
+
+fn dark_titlebar(window: &tao::window::Window) {    let hwnd = window.hwnd() as windows_sys::Win32::Foundation::HWND;
     let enabled: i32 = 1;
     unsafe {
         let _ = windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
@@ -325,6 +501,7 @@ fn is_heavy_command(cmd: &str) -> bool {
             | "privacy.list"
             | "privacy.set"
             | "gpu.info"
+            | "gpu.setHags"
             | "gpu.setPreference"
             | "gpu.setFso"
             | "memory.info"
@@ -339,6 +516,13 @@ fn is_heavy_command(cmd: &str) -> bool {
             | "changes.restore"
             | "changes.restoreAll"
             | "settings.applyRecommended"
+            | "settings.update"
+            | "game.enter"
+            | "game.exit"
+            | "game.addCustom"
+            | "game.removeCustom"
+            | "winupdate.pause"
+            | "winupdate.resume"
     )
 }
 
@@ -351,6 +535,7 @@ fn is_mutating_command(cmd: &str) -> bool {
             | "cleanup.run"
             | "debloat.apply"
             | "privacy.set"
+            | "gpu.setHags"
             | "gpu.setPreference"
             | "gpu.setFso"
             | "memory.boost"
@@ -360,6 +545,11 @@ fn is_mutating_command(cmd: &str) -> bool {
             | "changes.restore"
             | "changes.restoreAll"
             | "settings.applyRecommended"
+            | "settings.update"
+            | "game.enter"
+            | "game.exit"
+            | "winupdate.pause"
+            | "winupdate.resume"
     )
 }
 
@@ -795,12 +985,24 @@ fn main() {
         let proxy = proxy.clone();
         std::thread::Builder::new()
             .name("minima-scheduler".into())
-            .spawn(move || loop {
-                std::thread::sleep(Duration::from_millis(1000));
-                if state.shutting_down.load(Ordering::Relaxed) {
-                    break;
+            .spawn(move || {
+                let mut hidden_ticks = 0u32;
+                loop {
+                    std::thread::sleep(Duration::from_millis(1000));
+                    if state.shutting_down.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if crate::tray::is_main_visible() {
+                        hidden_ticks = 0;
+                    } else {
+                        hidden_ticks = hidden_ticks.saturating_add(1);
+                        // 隐藏约 2 秒后回收自身工作集，之后每 5 分钟复检一次
+                        if hidden_ticks == 2 || (hidden_ticks > 2 && hidden_ticks % 300 == 0) {
+                            trim_own_working_set();
+                        }
+                    }
+                    let _ = proxy.send_event(AppEvent::Action("tick".into()));
                 }
-                let _ = proxy.send_event(AppEvent::Action("tick".into()));
             })
             .ok();
     }

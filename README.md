@@ -4,7 +4,7 @@
 
 **Windows 11 性能与系统优化工具 · Rust + WebView2 原生窗口 · 每一次改动都可还原**
 
-[![Version](https://img.shields.io/badge/version-0.1.17-3fb950?style=flat-square)](https://github.com/swszzs/Minima-control)
+[![Version](https://img.shields.io/badge/version-0.1.18-3fb950?style=flat-square)](https://github.com/swszzs/Minima-control)
 [![Platform](https://img.shields.io/badge/platform-Windows%2011%20x64-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/swszzs/Minima-control)
 [![Rust](https://img.shields.io/badge/Rust-2021-000000?style=flat-square&logo=rust&logoColor=white)](https://github.com/swszzs/Minima-control)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://github.com/swszzs/Minima-control)
@@ -14,7 +14,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[**⬇ 下载**](https://github.com/swszzs/Minima-control/releases/latest) · [功能特性](#功能特性) · [快速开始](#快速开始) · [打包与发布](#打包与发布) · [常见问题](#常见问题)
+[**下载**](https://github.com/swszzs/Minima-control/releases/latest) · [功能特性](#功能特性) · [快速开始](#快速开始) · [打包与发布](#打包与发布) · [常见问题](#常见问题)
 
 </div>
 
@@ -64,28 +64,28 @@ Minima 是一个面向 Windows 11 的本地系统调优控制台，纯本地运�
 
 | 页面 | 能力 |
 | :--- | :--- |
-| 🏠 **系统总览** | 系统健康评分（启动项 / 服务 / 隐私 / 性能四维加权）、实时 CPU·GPU·内存·磁盘·网络曲线、场景状态与待还原提醒 |
-| 📈 **性能监控** | 秒级指标采集、进程级 CPU / 内存排行、FPS 与温度（接 PresentMon）、桌面悬浮窗（位置 / 指标 / 透明度可配，多屏不同缩放比自适应） |
-| 🎮 **游戏模式** | 一键切换：后台进程切 EcoQoS 效率模式、电源方案切高性能、暂停自动维护、静音通知、前台进程提权；自动识别游戏进程，退出时按原优先级还原 |
+| **系统总览** | 系统健康评分（启动项 / 服务 / 隐私 / 性能四维加权）、实时 CPU·GPU·内存·磁盘·网络曲线、场景状态与待还原提醒 |
+| **性能监控** | 秒级指标采集、进程级 CPU / 内存排行、FPS 与温度（接 PresentMon）、桌面悬浮窗（位置 / 指标 / 透明度可配，多屏不同缩放比自适应） |
+| **游戏模式** | 一键切换：后台进程切 EcoQoS 效率模式、后台内存管控（降低第三方后台进程内存优先级并回收工作集，不挂起不结束进程，退出时恢复原内存优先级）、电源方案切高性能、暂停自动维护、静音通知、前台进程提权；自动识别游戏进程，退出时按原优先级还原 |
 
 ### 系统调校
 
 | 页面 | 能力 |
 | :--- | :--- |
-| 🚀 **启动管理** | 枚举启动项、自启动服务与驱动，标注风险等级，可切换启停 |
-| 🧹 **系统清理** | 按类别统计并清理临时文件、更新缓存、崩溃转储等；对目录联接（Junction）做越界保护，删除失败如实上报 |
-| 📦 **精简瘦身** | 卸载 / 禁用预装 UWP 应用（关键组件命中黑名单直接拒绝）；6 项推荐隐私保护：遥测、广告 ID、活动历史、开始菜单推荐、锁屏广告、传递优化 P2P |
-| 🖥 **显卡管理** | 多适配器信息、HAGS 硬件加速 GPU 计划（需重启）、厂商控制面板入口、按程序设置 GPU 偏好、禁用全屏优化（FSO） |
-| 💾 **内存管理** | 内存占用与提交量、Top 进程、工作集修剪与待机列表清理、磁盘容量概览 |
-| 🌐 **网络优化** | 网卡状态与实测延迟 / 丢包、DNS 预设一键切换（含 IPv6）、TCP 栈调优项（标注风险与是否需要管理员） |
-| 🔄 **更新管理** | 将 Windows 更新暂停至 9999 年并自动续期，Windows 10 / 旧版 Windows 11 额外写入兼容策略；可一键恢复更新并还原原设置 |
+| **启动管理** | 枚举启动项、自启动服务与驱动，标注风险等级，可切换启停 |
+| **系统清理** | 按类别统计并清理临时文件、更新缓存、崩溃转储等；对目录联接（Junction）做越界保护，删除失败如实上报 |
+| **精简瘦身** | 卸载 / 禁用预装 UWP 应用（关键组件命中黑名单直接拒绝）；6 项推荐隐私保护：遥测、广告 ID、活动历史、开始菜单推荐、锁屏广告、传递优化 P2P |
+| **显卡管理** | 多适配器信息、HAGS 硬件加速 GPU 计划（需重启）、厂商控制面板入口、按程序设置 GPU 偏好、禁用全屏优化（FSO） |
+| **内存管理** | 内存占用与提交量、Top 进程、工作集修剪与待机列表清理、磁盘容量概览 |
+| **网络优化** | 网卡状态与实测延迟 / 丢包、DNS 预设一键切换（含 IPv6）、TCP 栈调优项（标注风险与是否需要管理员） |
+| **更新管理** | 将 Windows 更新暂停至 9999 年并自动续期，Windows 10 / 旧版 Windows 11 额外写入兼容策略；可一键恢复更新并还原原设置 |
 
 ### 控制台
 
 | 页面 | 能力 |
 | :--- | :--- |
-| ⬇️ **软件更新** | 检查更新清单、展示更新说明、下载后校验 SHA-256 与文件大小、安装后启动健康检查，初始化失败自动回滚 |
-| ⚙️ **设置还原** | 模块开关（关掉的页面直接从导航隐藏）、开机自启、启动页、危险操作二次确认、自动更新、自动维护周期、规则库与本地数据管理、全部更改的还原管理 |
+| **软件更新** | 检查更新清单、展示更新说明、下载后校验 SHA-256 与文件大小、安装后启动健康检查，初始化失败自动回滚 |
+| **设置还原** | 模块开关（关掉的页面直接从导航隐藏）、开机自启、启动页、危险操作二次确认、自动更新、自动维护周期、规则库与本地数据管理、全部更改的还原管理 |
 
 ## 技术栈
 
@@ -98,7 +98,7 @@ Minima 是一个面向 Windows 11 的本地系统调优控制台，纯本地运�
       └─ include_dir      把前端产物编译进 exe
 
 前端  React 19 + TypeScript + Vite 6
-      ├─ lucide-react     图标
+      ├─ Minima Glyph     自绘双色线性图标集（components/icons.tsx，无第三方图标库）
       └─ 自绘 CSS         无 UI 框架，零运行时样式依赖
 
 打包  embed-resource      管理员清单 + 图标嵌入
@@ -117,7 +117,7 @@ Minima 是一个面向 Windows 11 的本地系统调优控制台，纯本地运�
 │  ├─ state.rs                运行时共享状态
 │  ├─ events.rs               应用事件定义与后台事件转发
 │  ├─ metrics.rs              性能指标采集（CPU / 内存 / 磁盘 / 网络 / 温度）
-│  ├─ processes.rs            进程扫描与 EcoQoS 效率模式接管
+│  ├─ processes.rs            进程扫描、EcoQoS 效率模式与后台内存管控接管
 │  ├─ game.rs                 游戏识别、游戏模式切换与帧率采集
 │  ├─ overlay.rs              桌面悬浮窗
 │  ├─ gpu.rs                  显卡信息、HAGS、FSO、GPU 偏好
@@ -138,7 +138,7 @@ Minima 是一个面向 Windows 11 的本地系统调优控制台，纯本地运�
 │  ├─ index.html              开发入口页
 │  ├─ package.json            前端依赖与脚本（dev / build）
 │  ├─ tsconfig.json           TypeScript 配置
-│  ├─ vite.config.ts          Vite 配置（产物输出到 ui/web）
+│  ├─ vite.config.ts          Vite 配置（产物输出到 ui/web，并预压缩生成 ui/web-embed）
 │  ├─ src/
 │  │  ├─ main.tsx             React 入口
 │  │  ├─ App.tsx              根组件：导航、页面路由与全局状态
@@ -148,10 +148,10 @@ Minima 是一个面向 Windows 11 的本地系统调优控制台，纯本地运�
 │  │  ├─ mock.ts              浏览器预览用的模拟后端
 │  │  ├─ types.ts             前后端共享类型定义
 │  │  ├─ styles.css           全局样式
-│  │  ├─ assets/              界面静态资源（tech-orb.svg）
-│  │  ├─ components/          通用组件（Logo / 图表 / UI 基础件）
+│  │  ├─ components/          通用组件（Logo / 图标集 / 图表 / UI 基础件；图标为自绘 icons.tsx）
 │  │  └─ pages/               12 个功能页面
-│  └─ web/                    前端构建产物，被 include_dir 嵌入 exe（由 npm run build 生成）
+│  ├─ web/                    前端构建产物，供预览 / 调试（由 npm run build 生成）
+│  └─ web-embed/              预压缩的前端产物（.z），被 include_dir 嵌入 exe（构建时自动生成）
 ├─ rules/                     示例规则集（apps.json / games.json / services.json；运行时规则从云端同步）
 ├─ assets/                    minima.ico、PresentMon.exe、WebView2Loader.dll
 ├─ installer/
@@ -213,7 +213,7 @@ cargo run
 ```
 
 > [!IMPORTANT]
-> `ui` 的 `npm run build` 会先跑 `tsc --noEmit` 再 `vite build`，输出到 `ui/web`；Rust 侧通过 `include_dir` 把它编译进二进制。**改完前端必须重新 `cargo build`**，只刷新窗口是看不到变化的。
+> `ui` 的 `npm run build` 会先跑 `tsc --noEmit` 再 `vite build`，输出到 `ui/web`，并自动预压缩为 `ui/web-embed`；Rust 侧通过 `include_dir` 内嵌压缩产物、请求时解压返回。**改完前端必须重新 `cargo build`**，只刷新窗口是看不到变化的。
 
 ## 打包与发布
 
@@ -223,8 +223,8 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 
 # 指定版本与更新包地址前缀（前缀由维护者私有保存，不写入仓库）
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1 `
-  -Version 0.1.17 `
-  -VersionCode 20321 `
+  -Version 0.1.18 `
+  -VersionCode 20322 `
   -PkgUrlBase <更新包地址前缀>
 
 # 只重新打包，复用已有产物
@@ -251,8 +251,8 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild
 安装与升级前建议先核对哈希与签名：
 
 ```powershell
-Get-FileHash .\Minima_0.1.17.exe -Algorithm SHA256
-Get-AuthenticodeSignature .\Minima_0.1.17.exe | Format-List Status, SignerCertificate
+Get-FileHash .\Minima_0.1.18.exe -Algorithm SHA256
+Get-AuthenticodeSignature .\Minima_0.1.18.exe | Format-List Status, SignerCertificate
 ```
 
 签名由 CI 从本仓库源码构建后提交 [SignPath](https://signpath.org/) 逐版本人工审批签发；未通过签名的构建不会发布。详见 [代码签名策略](CODE_SIGNING_POLICY.md)。
@@ -387,8 +387,8 @@ $env:CARGO_TARGET_DIR = "$env:USERPROFILE\.cache\minima-target"
 
 | 项目 | 值 |
 | :--- | :--- |
-| 应用版本 | `0.1.17` |
-| 版本代码 | `20321` |
+| 应用版本 | `0.1.18` |
+| 版本代码 | `20322` |
 | 最低系统 | Windows 11 x64 |
 
 ## 免责声明

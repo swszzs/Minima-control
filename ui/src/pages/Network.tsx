@@ -11,7 +11,7 @@ import {
   Sparkles,
   Wifi,
   Zap,
-} from 'lucide-react';
+} from '../components/icons';
 import { call } from '../api';
 import type { AppCtx } from '../ctx';
 import { Panel, PageHead, RecommendButton, Spinner, Tag, Toggle } from '../components/ui';

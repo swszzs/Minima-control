@@ -257,6 +257,30 @@ pub struct Rules {
     pub apps: AppsRules,
     pub services: ServicesRules,
     pub fingerprint: String,
+    /// 小写 exe -> games.games 下标，避免每次进程对账线性扫描整个规则库
+    game_index: HashMap<String, usize>,
+    /// 小写 id -> apps.catalog 下标
+    catalog_index: HashMap<String, usize>,
+}
+
+impl Rules {
+    fn build(games: GamesRules, apps: AppsRules, services: ServicesRules, fingerprint: String) -> Rules {
+        let mut game_index = HashMap::with_capacity(games.games.len());
+        for (i, g) in games.games.iter().enumerate() {
+            game_index.entry(g.exe.to_lowercase()).or_insert(i);
+        }
+        let mut catalog_index = HashMap::with_capacity(apps.catalog.len());
+        for (i, c) in apps.catalog.iter().enumerate() {
+            catalog_index.entry(c.id.to_lowercase()).or_insert(i);
+        }
+        Rules { games, apps, services, fingerprint, game_index, catalog_index }
+    }
+
+    /// 测试与离线场景使用：根据已加载的规则数据重建索引
+    #[cfg(test)]
+    pub fn from_parts(games: GamesRules, apps: AppsRules, services: ServicesRules, fingerprint: String) -> Rules {
+        Self::build(games, apps, services, fingerprint)
+    }
 }
 
 /// 云端规则清单：格式类似软件更新清单，version 递增触发客户端自动更新
@@ -661,7 +685,7 @@ pub fn sync_rules(only: Option<&str>) -> Result<RulesSyncReport, String> {
 /// 只读取文件 stat 指纹（mtime + 大小），用于每秒轮询时避免读取和解析全部规则 JSON
 pub fn fingerprint() -> String {
     let dir = rules_dir_path();
-    let mut fp = String::new();
+    let mut fp = String::with_capacity(256);
     for name in RULE_FILES {
         let path = dir.join(name);
         match std::fs::metadata(&path) {
@@ -672,9 +696,11 @@ pub fn fingerprint() -> String {
                     .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
                     .map(|d| d.as_millis())
                     .unwrap_or(0);
-                fp.push_str(&format!("{}:{}:{};", path.display(), m.len(), stamp));
+                let _ = std::fmt::Write::write_fmt(&mut fp, format_args!("{}:{}:{};", path.display(), m.len(), stamp));
             }
-            Err(_) => fp.push_str(&format!("{}:missing;", path.display())),
+            Err(_) => {
+                let _ = std::fmt::Write::write_fmt(&mut fp, format_args!("{}:missing;", path.display()));
+            }
         }
     }
     fp
@@ -699,19 +725,39 @@ impl Rules {
         let games = read_rule_opt::<GamesRules>(&dir.join(GAME_FILE))?.unwrap_or_else(GamesRules::empty);
         let apps = read_rule_opt::<AppsRules>(&dir.join(APPS_FILE))?.unwrap_or_else(AppsRules::empty);
         let services = read_rule_opt::<ServicesRules>(&dir.join(SERVICES_FILE))?.unwrap_or_else(ServicesRules::empty);
-        Ok(Rules { games, apps, services, fingerprint: fp })
+        Ok(Rules::build(games, apps, services, fp))
     }
 
     pub fn load() -> Rules {
         Self::load_checked().unwrap_or_else(|_| {
             let fp = fingerprint();
-            Rules { games: GamesRules::empty(), apps: AppsRules::empty(), services: ServicesRules::empty(), fingerprint: fp }
+            Rules::build(GamesRules::empty(), AppsRules::empty(), ServicesRules::empty(), fp)
         })
     }
 
     pub fn find_game(&self, exe: &str) -> Option<&GameRule> {
-        let lower = exe.to_lowercase();
-        self.games.games.iter().find(|g| g.exe.eq_ignore_ascii_case(&lower))
+        if exe.is_empty() {
+            return None;
+        }
+        // 进程名通常已是小写，避免重复分配；含大写时再规范化
+        if exe.chars().any(|c| c.is_uppercase()) {
+            let lower = exe.to_lowercase();
+            self.game_index.get(&lower).and_then(|i| self.games.games.get(*i))
+        } else {
+            self.game_index.get(exe).and_then(|i| self.games.games.get(*i))
+        }
+    }
+
+    pub fn find_catalog(&self, name: &str) -> Option<&AppCatalogItem> {
+        if name.is_empty() {
+            return None;
+        }
+        if name.chars().any(|c| c.is_uppercase()) {
+            let lower = name.to_lowercase();
+            self.catalog_index.get(&lower).and_then(|i| self.apps.catalog.get(*i))
+        } else {
+            self.catalog_index.get(name).and_then(|i| self.apps.catalog.get(*i))
+        }
     }
 
     pub fn is_critical_app(&self, name: &str, family: &str) -> bool {
@@ -882,5 +928,20 @@ mod tests {
         assert_eq!(normalize_rule_file("SERVICES.JSON"), Some(SERVICES_FILE));
         assert_eq!(normalize_rule_file("../game.json"), None);
         assert_eq!(normalize_rule_file("other.json"), None);
+    }
+
+    #[test]
+    fn rule_indexes_are_case_insensitive() {
+        let games: GamesRules = serde_json::from_str(FIXTURE_GAMES).unwrap();
+        let apps: AppsRules = serde_json::from_str(FIXTURE_APPS).unwrap();
+        let services: ServicesRules = serde_json::from_str(FIXTURE_SERVICES).unwrap();
+        let first_id = apps.catalog[0].id.clone();
+        let game_exe = games.games[0].exe.clone();
+        let rules = Rules::from_parts(games, apps, services, String::new());
+        let found = rules.find_game(&game_exe.to_uppercase()).expect("应能按大写 exe 命中规则");
+        assert_eq!(found.exe, game_exe);
+        assert!(rules.find_game("definitely-not-in-rules.exe").is_none());
+        assert_eq!(rules.find_catalog(&first_id.to_uppercase()).map(|c| c.id.as_str()), Some(first_id.as_str()));
+        assert!(rules.find_catalog("not-a-real-app-id").is_none());
     }
 }

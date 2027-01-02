@@ -8,7 +8,7 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallWindowProcW, ChangeWindowMessageFilterEx, CreatePopupMenu, DefWindowProcW, DestroyMenu, GetCursorPos,
-    GetWindowLongPtrW, LoadIconW, PostMessageW, RegisterWindowMessageW, SetForegroundWindow,
+    GetWindowLongPtrW, IsIconic, IsWindowVisible, LoadIconW, PostMessageW, RegisterWindowMessageW, SetForegroundWindow,
     SetWindowLongPtrW, ShowWindow, TrackPopupMenu, GWLP_WNDPROC, MSGFLT_ALLOW, WNDPROC,
 };
 
@@ -192,6 +192,17 @@ pub fn hide_main() {
 
 pub fn exit_requested() -> bool {
     EXIT_REQUESTED.load(Ordering::SeqCst)
+}
+
+/// 主窗口当前是否可见且未最小化（隐藏到托盘/最小化时用于暂停界面推送与自回收工作集）
+pub fn is_main_visible() -> bool {
+    let raw = MAIN_HWND.load(Ordering::SeqCst);
+    if raw == 0 {
+        return false;
+    }
+    unsafe {
+        IsWindowVisible(raw as HWND) != 0 && IsIconic(raw as HWND) == 0
+    }
 }
 
 pub fn destroy() {

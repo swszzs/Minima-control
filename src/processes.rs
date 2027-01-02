@@ -10,10 +10,11 @@ use serde::Serialize;
 use sysinfo::{ProcessesToUpdate, System};
 use windows_sys::Win32::Foundation::{CloseHandle, HWND};
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, SetPriorityClass, SetProcessInformation, TerminateProcess,
-    ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
-    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SET_INFORMATION, PROCESS_TERMINATE, ProcessPowerThrottling,
+    GetProcessInformation, OpenProcess, QueryFullProcessImageNameW, SetPriorityClass, SetProcessInformation,
+    SetProcessWorkingSetSize, TerminateProcess, ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS,
+    HIGH_PRIORITY_CLASS, MEMORY_PRIORITY_INFORMATION, NORMAL_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+    PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA,
+    PROCESS_TERMINATE, ProcessMemoryPriority, ProcessPowerThrottling,
 };
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -119,8 +120,12 @@ impl ProcessCache {
 }
 
 pub fn is_protected_name(name: &str) -> bool {
-    let n = name.to_lowercase();
-    PROTECTED_NAMES.contains(&n.as_str())
+    PROTECTED_NAMES.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// 大小写无关的 EcoQoS 跳过判断，避免高频路径反复分配小写字符串
+pub fn is_eco_skip_name(name: &str) -> bool {
+    ECO_SKIP_NAMES.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
 pub fn priority_name(class: u32) -> String {
@@ -141,7 +146,8 @@ unsafe fn process_exe(pid: u32) -> String {
     if h.is_null() {
         return String::new();
     }
-    let mut buf = vec![0u16; 1024];
+    // 栈上缓冲避免每次前台检测/进程校验都产生堆分配
+    let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len);
     CloseHandle(h);
@@ -397,7 +403,7 @@ pub fn apply_eco_to_pid(state: &Arc<AppState>, pid: u32, enabled: bool) -> Resul
     if protected {
         return Err("受保护的系统进程不支持效率模式".into());
     }
-    if enabled && ECO_SKIP_NAMES.contains(&name.to_lowercase().as_str()) {
+    if enabled && is_eco_skip_name(&name) {
         return Err("该进程负责系统界面/安全/音频，已跳过".into());
     }
     set_eco_qos(pid, enabled)?;
@@ -437,20 +443,18 @@ pub fn apply_background_eco(state: &Arc<AppState>, enabled: bool) -> (usize, Pro
             .items
             .values()
             .filter(|p| {
-                let n = p.name.to_lowercase();
-                !p.protected && !p.is_foreground && !p.is_game && !p.eco && !ECO_SKIP_NAMES.contains(&n.as_str())
+                !p.protected && !p.is_foreground && !p.is_game && !p.eco && !is_eco_skip_name(&p.name)
             })
             .map(|p| (p.pid, p.name.clone()))
             .collect()
     };
     let mut count = 0usize;
+    let mut newly: Vec<u32> = Vec::new();
     if enabled {
         for (pid, _) in &candidates {
             if set_eco_qos(*pid, true).is_ok() {
                 count += 1;
-                if let Ok(mut cache) = state.process_cache.lock() {
-                    cache.eco_managed.insert(*pid);
-                }
+                newly.push(*pid);
             }
         }
     } else {
@@ -459,13 +463,15 @@ pub fn apply_background_eco(state: &Arc<AppState>, enabled: bool) -> (usize, Pro
             let _ = set_eco_qos(*pid, false);
             count += 1;
         }
-        if let Ok(mut cache) = state.process_cache.lock() {
+    }
+    // 立即更新缓存状态，供 UI 增量刷新（批量更新，避免逐进程反复加锁）
+    let mut updated = Vec::new();
+    let summary = if let Ok(mut cache) = state.process_cache.lock() {
+        if enabled {
+            cache.eco_managed.extend(newly);
+        } else {
             cache.eco_managed.clear();
         }
-    }
-    // 立即更新缓存状态，供 UI 增量刷新
-    let mut updated = Vec::new();
-    if let Ok(mut cache) = state.process_cache.lock() {
         let managed_now = cache.eco_managed.clone();
         for p in cache.items.values_mut() {
             let should = managed_now.contains(&p.pid);
@@ -485,8 +491,10 @@ pub fn apply_background_eco(state: &Arc<AppState>, enabled: bool) -> (usize, Pro
                 updated.push(p.clone());
             }
         }
-    }
-    let summary = state.process_cache.lock().map(|c| compute_summary(&c, state)).unwrap_or_default();
+        compute_summary(&cache, state)
+    } else {
+        ProcessSummary::default()
+    };
     (count, ProcessDelta { updated, removed: vec![], ts: now_ms(), summary })
 }
 
@@ -514,13 +522,152 @@ pub fn clear_all_eco(state: &Arc<AppState>) {
     }
 }
 
+/// 内存优先级常量（对应 MEMORY_PRIORITY 枚举）：1 最低，5 默认
+pub const MEMORY_PRIORITY_VERY_LOW: u32 = 1;
+pub const MEMORY_PRIORITY_NORMAL: u32 = 5;
+
+/// 后台内存管控最小工作集门槛：过小的进程回收收益低且会增加调度开销
+const MEMORY_CONTROL_MIN_MB: f32 = 40.0;
+
+/// 不适合做内存管控的进程名特征：显卡/录制/覆盖层/安全/音频等驱动或外壳组件
+const MEMORY_CONTROL_SKIP_FRAGMENTS: &[&str] = &[
+    "overlay", "obs64", "obs32", "rtss", "afterburner", "nvcontainer", "nvsphelper", "nvidia",
+    "radeon", "igfx", "defender", "msmpeng", "audio", "wallpaper",
+];
+
+/// 仅对第三方后台程序做内存管控：排除 Windows 系统目录、商店应用与驱动/覆盖层组件
+fn is_memory_control_candidate(name: &str, exe: &str) -> bool {
+    if name.is_empty() || exe.is_empty() || is_eco_skip_name(name) {
+        return false;
+    }
+    let lower_name = name.to_lowercase();
+    if MEMORY_CONTROL_SKIP_FRAGMENTS.iter().any(|f| lower_name.contains(f)) {
+        return false;
+    }
+    let lower_exe = exe.to_lowercase();
+    if lower_exe.contains("\\windowsapps\\") || lower_exe.contains("\\programdata\\microsoft\\windows defender\\") {
+        return false;
+    }
+    let sys_root = crate::util::env_path("SystemRoot").to_string_lossy().to_lowercase();
+    if !sys_root.is_empty() {
+        let prefix = if sys_root.ends_with('\\') { sys_root.clone() } else { format!("{sys_root}\\") };
+        if lower_exe.starts_with(&prefix) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_trim_eligible(p: &ProcessInfo, own_pid: u32) -> bool {
+    !p.protected
+        && !p.is_foreground
+        && !p.is_game
+        && p.pid != own_pid
+        && p.memory_mb >= MEMORY_CONTROL_MIN_MB
+        && is_memory_control_candidate(&p.name, &p.exe)
+}
+
+fn process_image_name(pid: u32) -> String {
+    crate::util::exe_name(&unsafe { process_exe(pid) })
+}
+
+/// 后台内存管控：对符合条件的第三方后台进程把内存优先级降到最低并回收工作集。
+/// 只是让系统优先换出这些进程的内存页（需要时按需换回），不挂起、不结束进程，数据与响应不受影响。
+/// `tracked` 记录 (pid, 进程名, 原始内存优先级) 供退出游戏模式时恢复原优先级。
+/// 返回 (本次降级数, 本次回收工作集数)。
+pub fn apply_background_memory_control(state: &Arc<AppState>, tracked: &mut Vec<(u32, String, u32)>) -> (u32, u32) {
+    let own_pid = std::process::id();
+    let candidates: Vec<(u32, String)> = {
+        let Ok(cache) = state.process_cache.lock() else { return (0, 0) };
+        cache
+            .items
+            .values()
+            .filter(|p| is_trim_eligible(p, own_pid))
+            .map(|p| (p.pid, p.name.clone()))
+            .collect()
+    };
+    let mut lowered = 0u32;
+    let mut trimmed = 0u32;
+    // 清理已退出进程的跟踪记录，避免长时间游戏后待恢复列表持续累积
+    tracked.retain(|(pid, name, _)| process_image_name(*pid) == name.to_lowercase());
+    for (pid, name) in candidates {
+        unsafe {
+            let h = OpenProcess(
+                PROCESS_SET_INFORMATION | PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            );
+            if h.is_null() {
+                continue;
+            }
+            let mut info = MEMORY_PRIORITY_INFORMATION { MemoryPriority: MEMORY_PRIORITY_NORMAL };
+            let got = GetProcessInformation(
+                h,
+                ProcessMemoryPriority,
+                &mut info as *mut MEMORY_PRIORITY_INFORMATION as *mut c_void,
+                size_of::<MEMORY_PRIORITY_INFORMATION>() as u32,
+            ) != 0;
+            let original = if got && info.MemoryPriority > 0 { info.MemoryPriority } else { MEMORY_PRIORITY_NORMAL };
+            if original > MEMORY_PRIORITY_VERY_LOW {
+                let target = MEMORY_PRIORITY_INFORMATION { MemoryPriority: MEMORY_PRIORITY_VERY_LOW };
+                if SetProcessInformation(
+                    h,
+                    ProcessMemoryPriority,
+                    &target as *const MEMORY_PRIORITY_INFORMATION as *const c_void,
+                    size_of::<MEMORY_PRIORITY_INFORMATION>() as u32,
+                ) != 0
+                {
+                    lowered = lowered.saturating_add(1);
+                    if !tracked.iter().any(|(p, _, _)| *p == pid) {
+                        tracked.push((pid, name, original));
+                    }
+                }
+            }
+            if SetProcessWorkingSetSize(h, usize::MAX, usize::MAX) != 0 {
+                trimmed = trimmed.saturating_add(1);
+            }
+            CloseHandle(h);
+        }
+    }
+    (lowered, trimmed)
+}
+
+/// 退出游戏模式时恢复被降级进程的内存优先级；先校验进程名避免 PID 复用误改其他进程。
+/// 返回成功恢复的数量。
+pub fn restore_memory_priorities(tracked: &[(u32, String, u32)]) -> usize {
+    let mut restored = 0usize;
+    for (pid, name, original) in tracked {
+        if process_image_name(*pid) != name.to_lowercase() {
+            continue;
+        }
+        unsafe {
+            let h = OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, 0, *pid);
+            if h.is_null() {
+                continue;
+            }
+            let target = MEMORY_PRIORITY_INFORMATION { MemoryPriority: (*original).clamp(1, 5) };
+            if SetProcessInformation(
+                h,
+                ProcessMemoryPriority,
+                &target as *const MEMORY_PRIORITY_INFORMATION as *const c_void,
+                size_of::<MEMORY_PRIORITY_INFORMATION>() as u32,
+            ) != 0
+            {
+                restored += 1;
+            }
+            CloseHandle(h);
+        }
+    }
+    restored
+}
+
 pub fn refresh_foreground_info(state: &AppState) -> bool {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_null() {
             return false;
         }
-        let mut title_buf = vec![0u16; 512];
+        let mut title_buf = [0u16; 512];
         let len = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
         let title = if len > 0 { from_wide(&title_buf[..len as usize]) } else { String::new() };
         let mut pid: u32 = 0;
@@ -645,5 +792,50 @@ mod tests {
         assert!(!priority_name(0x20).is_empty());
         assert!(!priority_name(0x80).is_empty());
         assert!(!priority_name(0x4000).is_empty());
+    }
+
+    #[test]
+    fn eco_skip_names_are_case_insensitive() {
+        assert!(is_eco_skip_name("Explorer.EXE"));
+        assert!(is_eco_skip_name("minima.exe"));
+        assert!(!is_eco_skip_name("WeChat.exe"));
+        assert!(is_protected_name("SVCHOST.EXE"));
+        assert!(!is_protected_name("wechat.exe"));
+    }
+
+    #[test]
+    fn memory_control_only_targets_third_party_background_apps() {
+        assert!(is_memory_control_candidate("WeChat.exe", "C:\\Program Files\\Tencent\\WeChat\\WeChat.exe"));
+        assert!(!is_memory_control_candidate("svchost.exe", "C:\\Windows\\System32\\svchost.exe"));
+        assert!(!is_memory_control_candidate("explorer.exe", "C:\\Windows\\explorer.exe"));
+        assert!(!is_memory_control_candidate("NVIDIA Overlay.exe", "C:\\Program Files\\NVIDIA Corporation\\NVIDIA Overlay\\NVIDIA Overlay.exe"));
+        assert!(!is_memory_control_candidate("obs64.exe", "C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe"));
+        assert!(!is_memory_control_candidate("WindowsTerminal.exe", "C:\\Program Files\\WindowsApps\\Microsoft.WindowsTerminal_1.22\\WindowsTerminal.exe"));
+        assert!(!is_memory_control_candidate("", "C:\\Program Files\\App\\app.exe"));
+        assert!(!is_memory_control_candidate("WeChat.exe", ""));
+        let base = ProcessInfo {
+            pid: 1234,
+            name: "WeChat.exe".into(),
+            exe: "C:\\Program Files\\Tencent\\WeChat\\WeChat.exe".into(),
+            cpu: 0.5,
+            memory_mb: 200.0,
+            is_foreground: false,
+            is_game: false,
+            eco: false,
+            protected: false,
+            status: "normal".into(),
+            priority: "normal".into(),
+        };
+        assert!(is_trim_eligible(&base, 9999));
+        let mut fg = base.clone();
+        fg.is_foreground = true;
+        assert!(!is_trim_eligible(&fg, 9999), "前台进程不应被管控");
+        let mut game = base.clone();
+        game.is_game = true;
+        assert!(!is_trim_eligible(&game, 9999), "游戏进程不应被管控");
+        let mut small = base.clone();
+        small.memory_mb = 12.0;
+        assert!(!is_trim_eligible(&small, 9999), "低于门槛的小进程不回收");
+        assert!(!is_trim_eligible(&base, 1234), "自身进程不回收");
     }
 }

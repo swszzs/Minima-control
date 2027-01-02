@@ -10,7 +10,7 @@ import {
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
-} from 'lucide-react';
+} from '../components/icons';
 import { call, onEvent } from '../api';
 import type { AppCtx } from '../ctx';
 import { Panel, PageHead, Spinner, Tag, Toggle } from '../components/ui';

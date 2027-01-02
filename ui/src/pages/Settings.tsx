@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -24,7 +24,7 @@ import {
   Sparkles,
   Trash2,
   Wifi,
-} from 'lucide-react';
+} from '../components/icons';
 import { call } from '../api';
 import type { AppCtx } from '../ctx';
 import { EmptyState, Panel, PageHead, RecommendButton, Segmented, Select, Spinner, Tag, Toggle } from '../components/ui';
@@ -90,8 +90,49 @@ function previewValue(v: unknown): string {
   }
 }
 
+/** 备份记录行：数据与忙碌状态不变时不随每秒指标刷新重渲染 */
+const ChangeRow = React.memo(function ChangeRow({
+  c,
+  busy,
+  locked,
+  onRestore,
+}: {
+  c: ChangeRecord;
+  busy: boolean;
+  locked: boolean;
+  onRestore: (c: ChangeRecord) => void;
+}) {
+  return (
+    <tr className={c.restored ? 'row-disabled' : ''}>
+      <td className="mono nowrap">{formatDateTime(c.ts)}</td>
+      <td><Tag tone={kindTone(c.kind)}>{KIND_LABEL[c.kind] || c.kind}</Tag></td>
+      <td>
+        <div className="change-label">{c.label}</div>
+        <div className="change-target mono" title={c.target}>{c.target}</div>
+      </td>
+      <td>
+        <div className="change-diff">
+          <code title={previewValue(c.before)}>{previewValue(c.before)}</code>
+          <span>→</span>
+          <code title={previewValue(c.after)}>{previewValue(c.after)}</code>
+        </div>
+      </td>
+      <td>{c.restored ? <Tag tone="muted">已还原</Tag> : <Tag tone="lime">可还原</Tag>}</td>
+      <td className="act-col">
+        {c.restored ? (
+          <span className="muted-note">—</span>
+        ) : (
+          <button className="btn btn--ghost btn--sm" onClick={() => onRestore(c)} disabled={busy || locked}>
+            {busy ? <Spinner size={13} /> : <RotateCcw size={13} />} 还原
+          </button>
+        )}
+      </td>
+    </tr>
+  );
+});
+
 export default function SettingsPage({ ctx }: { ctx: AppCtx }) {
-  const { settings, caps, library } = ctx;
+  const { settings, caps, library, toast, confirm, refreshHealth, refreshChanges, reloadBootstrap } = ctx;
   const [changes, setChanges] = useState<ChangeRecord[]>([]);
   const [changesLoading, setChangesLoading] = useState(true);
   const [changeFilter, setChangeFilter] = useState<'all' | 'active'>('all');
@@ -173,8 +214,8 @@ export default function SettingsPage({ ctx }: { ctx: AppCtx }) {
     }
   };
 
-  const restoreOne = async (c: ChangeRecord) => {
-    const ok = await ctx.confirm({
+  const restoreOne = useCallback(async (c: ChangeRecord) => {
+    const ok = await confirm({
       title: '还原此更改？',
       eyebrow: 'RESTORE CHANGE',
       tone: 'danger',
@@ -187,15 +228,15 @@ export default function SettingsPage({ ctx }: { ctx: AppCtx }) {
     try {
       const res = await call<{ changes: ChangeRecord[]; unrestored: number }>('changes.restore', { id: c.id });
       setChanges(res.changes);
-      ctx.toast('success', '已还原', c.label);
-      void ctx.refreshHealth();
-      void ctx.refreshChanges();
+      toast('success', '已还原', c.label);
+      void refreshHealth();
+      void refreshChanges();
     } catch (e) {
-      ctx.toast('error', '还原失败', e instanceof Error ? e.message : String(e));
+      toast('error', '还原失败', e instanceof Error ? e.message : String(e));
     } finally {
       setBusyId(null);
     }
-  };
+  }, [confirm, toast, refreshHealth, refreshChanges]);
 
   const restoreAll = async () => {
     const count = changes.filter((c) => !c.restored).length;
@@ -241,9 +282,6 @@ export default function SettingsPage({ ctx }: { ctx: AppCtx }) {
     { label: 'NVIDIA nvidia-smi', value: caps.supportsNvidiaSmi ? '可用，读取 GPU 温度与功耗' : '未检测到，GPU 温度与功耗显示为不可用', ok: caps.supportsNvidiaSmi },
     { label: '设备类型', value: caps.isLaptop ? '笔记本（电池供电时自动降级高功耗策略）' : '台式机', ok: true },
   ];
-
-  const lastSessionNote = ctx.sessions[0];
-  void lastSessionNote;
 
   return (
     <div className="page">
@@ -423,31 +461,7 @@ export default function SettingsPage({ ctx }: { ctx: AppCtx }) {
               </thead>
               <tbody>
                 {visibleChanges.map((c) => (
-                  <tr key={c.id} className={c.restored ? 'row-disabled' : ''}>
-                    <td className="mono nowrap">{formatDateTime(c.ts)}</td>
-                    <td><Tag tone={kindTone(c.kind)}>{KIND_LABEL[c.kind] || c.kind}</Tag></td>
-                    <td>
-                      <div className="change-label">{c.label}</div>
-                      <div className="change-target mono" title={c.target}>{c.target}</div>
-                    </td>
-                    <td>
-                      <div className="change-diff">
-                        <code title={previewValue(c.before)}>{previewValue(c.before)}</code>
-                        <span>→</span>
-                        <code title={previewValue(c.after)}>{previewValue(c.after)}</code>
-                      </div>
-                    </td>
-                    <td>{c.restored ? <Tag tone="muted">已还原</Tag> : <Tag tone="lime">可还原</Tag>}</td>
-                    <td className="act-col">
-                      {c.restored ? (
-                        <span className="muted-note">—</span>
-                      ) : (
-                        <button className="btn btn--ghost btn--sm" onClick={() => void restoreOne(c)} disabled={busyId === c.id || restoringAll}>
-                          {busyId === c.id ? <Spinner size={13} /> : <RotateCcw size={13} />} 还原
-                        </button>
-                      )}
-                    </td>
-                  </tr>
+                  <ChangeRow key={c.id} c={c} busy={busyId === c.id} locked={restoringAll} onRestore={restoreOne} />
                 ))}
               </tbody>
             </table>

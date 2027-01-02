@@ -15,7 +15,7 @@ use windows_sys::Win32::Foundation::HWND;
 use crate::core::set_dword_backup;
 use crate::db::GameSession;
 use crate::events::{js_event, AppEvent};
-use crate::processes::{apply_background_eco, clear_all_eco, set_eco_qos, set_priority};
+use crate::processes::{apply_background_eco, apply_background_memory_control, clear_all_eco, restore_memory_priorities, set_eco_qos, set_priority};
 use crate::rules::{GameRule, Rules};
 use crate::state::AppState;
 use crate::util::{exe_name, is_admin, now_ms, now_secs};
@@ -67,6 +67,9 @@ pub struct SceneState {
     pub gpu_pref_applied: bool,
     pub fso_applied: bool,
     pub eco_applied: bool,
+    /// 后台内存管控接管的进程：(pid, 进程名, 原始内存优先级)
+    pub memory_managed: Vec<(u32, String, u32)>,
+    pub last_memory_trim_at: u64,
     pub boosted_pids: Vec<(u32, String)>,
     pub grace_since: u64,
     pub maintenance_paused: bool,
@@ -124,12 +127,12 @@ mod tests {
     }
 
     fn test_rules() -> Rules {
-        Rules {
-            games: serde_json::from_str(include_str!("../rules/games.json")).unwrap(),
-            apps: serde_json::from_str(include_str!("../rules/apps.json")).unwrap(),
-            services: serde_json::from_str(include_str!("../rules/services.json")).unwrap(),
-            fingerprint: String::new(),
-        }
+        Rules::from_parts(
+            serde_json::from_str(include_str!("../rules/games.json")).unwrap(),
+            serde_json::from_str(include_str!("../rules/apps.json")).unwrap(),
+            serde_json::from_str(include_str!("../rules/services.json")).unwrap(),
+            String::new(),
+        )
     }
 
     #[test]
@@ -156,6 +159,17 @@ mod tests {
         // 微信/QQ 等聊天软件位于 Tencent 目录下，也不得被误判为游戏
         assert!(match_game_exe(&rules, "C:\\Program Files\\Tencent\\Weixin\\Weixin.exe", "Weixin.exe", "", true).is_none());
         assert!(match_game_exe(&rules, "C:\\Program Files\\Tencent\\QQNT\\QQ.exe", "QQ.exe", "", true).is_none());
+        // 微信小程序容器 / 视频播放等组件同样属于聊天软件，不得被 Tencent 目录规则误判为游戏
+        assert!(match_game_exe(
+            &rules,
+            "C:\\Program Files\\Tencent\\QQNT\\versions\\9.9.25\\wmpfsdk\\runtime\\WeChatAppEx.exe",
+            "WeChatAppEx.exe",
+            "",
+            true
+        )
+        .is_none());
+        assert!(match_game_exe(&rules, "C:\\Program Files\\Tencent\\Weixin\\WeChatPlayer.exe", "WeChatPlayer.exe", "", true).is_none());
+        assert!(match_game_exe(&rules, "C:\\Program Files\\WXWork\\WXWork.exe", "WXWork.exe", "", true).is_none());
     }
 
     #[test]
@@ -317,6 +331,15 @@ pub fn recover_pending_power_plan_on_startup(db: &crate::db::Db) {
 
 /// 程序退出时调用：若仍处于游戏模式或存在未还原记录，把电源方案恢复为进入前的方案。
 pub fn restore_power_plan_on_shutdown(state: &AppState) {
+    let memory_managed = {
+        let s = state.scene.lock().unwrap_or_else(|e| e.into_inner());
+        s.memory_managed.clone()
+    };
+    if !memory_managed.is_empty() && restore_memory_priorities(&memory_managed) > 0 {
+        if let Ok(mut s) = state.scene.lock() {
+            s.memory_managed.clear();
+        }
+    }
     let scene_prev = {
         let s = state.scene.lock().unwrap_or_else(|e| e.into_inner());
         if s.power_plan_switched && !s.previous_power_plan.is_empty() {
@@ -581,6 +604,7 @@ pub fn scene_snapshot(state: &AppState) -> Value {
         "powerPlan": { "guid": plan.guid, "name": plan.name, "switched": scene.power_plan_switched },
         "notificationsMuted": scene.notifications_muted,
         "ecoManaged": eco_managed,
+        "memoryTrimmed": scene.memory_managed.len(),
         "autoDetect": settings.auto_game_mode && settings.modules.game,
         "strategy": settings.game,
         "fps": Value::Null,
@@ -675,6 +699,21 @@ pub fn enter_game_mode(
                     scene.boosted_pids.push((info.pid, old));
                 }
             }
+        }
+    }
+
+    // 1b) 后台内存管控：降低第三方后台进程内存优先级并回收工作集（不挂起、不结束进程）
+    if strategy.memory_trim {
+        let mut tracked: Vec<(u32, String, u32)> = Vec::new();
+        let (lowered, trimmed) = apply_background_memory_control(state, &mut tracked);
+        if let Ok(mut scene) = state.scene.lock() {
+            scene.memory_managed = tracked;
+            scene.last_memory_trim_at = now;
+        }
+        if lowered > 0 || trimmed > 0 {
+            log(state, proxy, "info", &format!("后台内存管控：降低 {lowered} 个进程内存优先级、回收 {trimmed} 个进程工作集"));
+        } else {
+            log(state, proxy, "info", "后台内存管控：当前没有符合条件的第三方后台进程");
         }
     }
 
@@ -793,6 +832,13 @@ pub fn exit_game_mode(state: &Arc<AppState>, proxy: &Arc<dyn Fn(AppEvent) + Send
             }
         }
     }
+    // 恢复后台内存管控降级过的进程内存优先级
+    if !scene.memory_managed.is_empty() {
+        let restored = restore_memory_priorities(&scene.memory_managed);
+        if restored > 0 {
+            log(state, proxy, "info", &format!("已恢复 {restored} 个后台进程的内存优先级"));
+        }
+    }
     // 恢复电源方案
     if scene.power_plan_switched && !scene.previous_power_plan.is_empty() {
         match set_power_plan_guid(&scene.previous_power_plan) {
@@ -881,8 +927,10 @@ pub fn evaluate_foreground(state: &Arc<AppState>, proxy: &Arc<dyn Fn(AppEvent) +
         return;
     }
     let fg = state.foreground.lock().map(|f| f.clone()).unwrap_or_default();
-    let rules = state.rules.read().unwrap_or_else(|e| e.into_inner()).clone();
-    let matched = match_game_exe(&rules, &fg.exe, &fg.name, &fg.title, true);
+    let matched = {
+        let rules = state.rules.read().unwrap_or_else(|e| e.into_inner());
+        match_game_exe(&rules, &fg.exe, &fg.name, &fg.title, true)
+    };
 
     let (active, manual, auto) = {
         let s = state.scene.lock().unwrap_or_else(|e| e.into_inner());
@@ -926,6 +974,9 @@ pub fn tick(state: &Arc<AppState>, proxy: &Arc<dyn Fn(AppEvent) + Send + Sync>) 
         let s = state.scene.lock().unwrap_or_else(|e| e.into_inner());
         (s.game_mode, s.manual, s.auto_detected, s.game.pid, s.grace_since)
     };
+    if active {
+        retrim_background_memory(state, proxy);
+    }
     if !active || manual || !auto {
         return;
     }
@@ -944,6 +995,31 @@ pub fn tick(state: &Arc<AppState>, proxy: &Arc<dyn Fn(AppEvent) + Send + Sync>) 
     // 前台不是游戏：宽限 20 秒，避免 Alt-Tab 频繁切换策略
     if grace > 0 && now_ms().saturating_sub(grace) > 20_000 {
         let _ = exit_game_mode(state, proxy, "foreground");
+    }
+}
+
+/// 游戏模式下每 3 分钟复检一次后台内存管控，覆盖游戏期间新启动或内存重新增长的第三方后台进程。
+fn retrim_background_memory(state: &Arc<AppState>, proxy: &Arc<dyn Fn(AppEvent) + Send + Sync>) {
+    let due = {
+        let s = state.scene.lock().unwrap_or_else(|e| e.into_inner());
+        s.last_memory_trim_at > 0 && now_ms().saturating_sub(s.last_memory_trim_at) >= 180_000
+    };
+    if !due || !state.settings_snapshot().game.memory_trim {
+        return;
+    }
+    let mut tracked = {
+        let mut s = state.scene.lock().unwrap_or_else(|e| e.into_inner());
+        s.last_memory_trim_at = now_ms();
+        std::mem::take(&mut s.memory_managed)
+    };
+    let before = tracked.len();
+    let (_lowered, _trimmed) = apply_background_memory_control(state, &mut tracked);
+    let managed = tracked.len();
+    if let Ok(mut s) = state.scene.lock() {
+        s.memory_managed = tracked;
+    }
+    if managed > before {
+        log(state, proxy, "info", &format!("后台内存管控复检：新增 {} 个后台进程纳入管控", managed - before));
     }
 }
 

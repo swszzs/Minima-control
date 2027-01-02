@@ -28,7 +28,8 @@ pub fn compute_health(state: &AppState) -> Value {
     // 健康分需要枚举启动项 / 服务 / 隐私项，开销较大；短时缓存并在系统变更时主动失效
     if let Ok(cache) = state.health_cache.lock() {
         if let Some((ts, v)) = cache.as_ref() {
-            if now_ms().saturating_sub(*ts) < 1500 {
+            // 健康分依赖启动项/服务/隐私枚举，开销较大；10 秒缓存，系统变更时由主动失效保证及时刷新
+            if now_ms().saturating_sub(*ts) < 10_000 {
                 return v.clone();
             }
         }
@@ -57,6 +58,9 @@ fn compute_health_uncached(state: &AppState) -> Value {
         perf_score += 10;
     }
     if settings.game.ecoqos_background {
+        perf_score += 10;
+    }
+    if settings.game.memory_trim {
         perf_score += 10;
     }
     if settings.game.high_perf_power {
@@ -393,6 +397,7 @@ fn recommended_settings(state: &AppState) -> Settings {
     s.memory_clean_methods = crate::memory::DEFAULT_MEMORY_METHODS.iter().map(|x| x.to_string()).collect();
     s.game = crate::core::GameStrategy {
         ecoqos_background: true,
+        memory_trim: true,
         high_perf_power: true,
         pause_maintenance: true,
         mute_notifications: false,
@@ -757,6 +762,20 @@ pub fn handle_command(state: &Arc<AppState>, proxy: &Emit, cmd: &str, args: &Val
             if before.game.high_perf_power && !next.game.high_perf_power {
                 crate::game::restore_power_plan_after_strategy_disabled(state, proxy);
             }
+            if before.game.memory_trim && !next.game.memory_trim {
+                let managed = state.scene.lock().map(|s| s.memory_managed.clone()).unwrap_or_default();
+                if !managed.is_empty() {
+                    let restored = crate::processes::restore_memory_priorities(&managed);
+                    if let Ok(mut s) = state.scene.lock() {
+                        s.memory_managed.clear();
+                        s.last_memory_trim_at = 0;
+                    }
+                    if restored > 0 {
+                        log_emit(state, proxy, "info", "process", &format!("已关闭后台内存管控，恢复 {restored} 个后台进程的内存优先级"));
+                    }
+                    emit(proxy, "scene", &crate::game::scene_snapshot(state));
+                }
+            }
             Ok(json!({ "settings": next }))
         }
         "overlay.set" => {
@@ -949,6 +968,7 @@ pub fn on_tick(state: &Arc<AppState>, proxy: &Emit) {
         return;
     }
     let now = now_ms();
+    let settings = state.settings_snapshot();
     // 0) 云端规则自动检查：启动后立即检查一次；规则未下载完整时每 5 分钟重试，完整后每 6 小时检查一次
     let last_rules_check = state.last_rules_check.load(Ordering::Relaxed);
     let rules_due = if last_rules_check == 0 || now.saturating_sub(last_rules_check) >= 6 * 3600 * 1000 {
@@ -982,14 +1002,24 @@ pub fn on_tick(state: &Arc<AppState>, proxy: &Emit) {
         emit(proxy, "health", &compute_health(state));
         log_emit(state, proxy, "info", "rules", "检测到规则文件更新，已重新加载并评估场景");
     }
-    // 2) 进程增量对账：性能页可见时 2 秒，其余时间 12 秒；不做每秒全量扫描
-    let watched = state.process_cache.lock().map(|c| c.watched).unwrap_or(false);
+    // 2) 进程增量对账：性能页可见时 2 秒，其余时间（含窗口隐藏到托盘/最小化）12 秒；不做每秒全量扫描
+    let watched = state.process_cache.lock().map(|c| c.watched).unwrap_or(false) && crate::tray::is_main_visible();
     let interval = if watched { 2000 } else { 12_000 };
     let last = state.last_reconcile.load(Ordering::Relaxed);
     if now.saturating_sub(last) >= interval {
         state.last_reconcile.store(now, Ordering::Relaxed);
         let delta = crate::processes::reconcile(state);
         emit(proxy, "processes", &serde_json::to_value(delta).unwrap_or(Value::Null));
+        // 后台能效持续生效：对账后为新出现的后台进程补开 EcoQoS（游戏模式期间由游戏策略接管）
+        if settings.background_ecoqos && is_admin() {
+            let game_active = state.scene.lock().map(|s| s.game_mode).unwrap_or(false);
+            if !game_active {
+                let (count, eco_delta) = crate::processes::apply_background_eco(state, true);
+                if count > 0 {
+                    emit(proxy, "processes", &serde_json::to_value(eco_delta).unwrap_or(Value::Null));
+                }
+            }
+        }
     }
     // 3) 游戏场景自动退出判定
     crate::game::tick(state, proxy);
@@ -1007,7 +1037,6 @@ pub fn on_tick(state: &Arc<AppState>, proxy: &Emit) {
         }
     }
     // 5) 自动维护（默认推荐开启；游戏模式下暂停）
-    let settings = state.settings_snapshot();
     if settings.auto_maintenance && settings.modules.cleanup && !settings.cleanup_categories.is_empty() {
         let game_active = state.scene.lock().map(|s| s.game_mode).unwrap_or(false);
         let last_m = state.last_maintenance.load(Ordering::Relaxed);

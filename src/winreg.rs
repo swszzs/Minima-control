@@ -168,6 +168,43 @@ fn encode_value(value: &RegValue) -> Vec<u8> {
     }
 }
 
+/// 已打开的注册表键：批量读取同一子键下的多个值时可避免反复打开/关闭（服务、显卡枚举等高频路径）
+pub struct RegKey(HKEY);
+
+impl RegKey {
+    pub fn open(root: RegRoot, subkey: &str) -> Option<RegKey> {
+        unsafe {
+            let mut key: HKEY = std::ptr::null_mut();
+            let rc = RegOpenKeyExW(root.hkey(), wide(subkey).as_ptr(), 0, KEY_QUERY_VALUE, &mut key);
+            if rc == ERROR_SUCCESS {
+                Some(RegKey(key))
+            } else {
+                None
+            }
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<RegValue> {
+        unsafe { read_raw(self.0, name) }
+    }
+
+    pub fn get_dword(&self, name: &str) -> Option<u32> {
+        self.get(name).and_then(|v| v.as_u32())
+    }
+
+    pub fn get_string(&self, name: &str) -> Option<String> {
+        self.get(name).and_then(|v| v.as_str().map(|s| s.to_string()))
+    }
+}
+
+impl Drop for RegKey {
+    fn drop(&mut self) {
+        unsafe {
+            RegCloseKey(self.0);
+        }
+    }
+}
+
 pub fn get(root: RegRoot, subkey: &str, name: &str) -> Option<RegValue> {
     unsafe {
         let mut key: HKEY = std::ptr::null_mut();
@@ -276,12 +313,12 @@ pub fn enum_values(root: RegRoot, subkey: &str) -> Vec<(String, RegValue)> {
             return out;
         }
         let mut index = 0u32;
+        let mut name_buf = vec![0u16; 1024];
+        let mut data = vec![0u8; 4096];
         loop {
-            let mut name_buf = vec![0u16; 1024];
             let mut name_len = name_buf.len() as u32;
             let mut ty: u32 = 0;
             // 直接提供数据缓冲区；部分 Windows 版本在 lpData 为 NULL 时不会返回有效数据长度
-            let mut data = vec![0u8; 4096];
             let mut data_len = data.len() as u32;
             let mut rc = RegEnumValueW(
                 key,
@@ -297,7 +334,7 @@ pub fn enum_values(root: RegRoot, subkey: &str) -> Vec<(String, RegValue)> {
                 break;
             }
             if rc == ERROR_MORE_DATA {
-                data = vec![0u8; data_len as usize + 4];
+                data.resize(data_len as usize + 4, 0);
                 let mut data_len2 = data.len() as u32;
                 name_len = name_buf.len() as u32;
                 rc = RegEnumValueW(
@@ -314,8 +351,8 @@ pub fn enum_values(root: RegRoot, subkey: &str) -> Vec<(String, RegValue)> {
             }
             if rc == ERROR_SUCCESS {
                 let name = from_wide(&name_buf[..name_len as usize]);
-                data.truncate(data_len as usize);
-                out.push((name, decode_value(ty, &data)));
+                let val = decode_value(ty, &data[..(data_len as usize).min(data.len())]);
+                out.push((name, val));
             }
             index += 1;
             if index > 4096 {
@@ -336,8 +373,8 @@ pub fn enum_subkeys(root: RegRoot, subkey: &str) -> Vec<String> {
             return out;
         }
         let mut index = 0u32;
+        let mut name_buf = vec![0u16; 512];
         loop {
-            let mut name_buf = vec![0u16; 512];
             let mut name_len = name_buf.len() as u32;
             let rc = RegEnumKeyExW(
                 key,

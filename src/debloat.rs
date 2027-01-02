@@ -178,21 +178,15 @@ fn pretty_name(name: &str) -> String {
 }
 
 pub fn list_debloat(state: &AppState, force: bool) -> Result<Value, String> {
-    let cached = {
+    let (items, mut icons, from_cache) = {
         let guard = state.appx_cache.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .as_ref()
-            .filter(|c| !force && now_ms().saturating_sub(c.ts) < 60_000)
-            .map(|c| (c.items.clone(), c.icons.clone()))
-    };
-    let (items, mut icons) = match cached {
-        Some(v) => v,
-        None => {
-            let v = fetch_appx(force)?;
-            (v, HashMap::new())
+        match guard.as_ref().filter(|c| !force && now_ms().saturating_sub(c.ts) < 60_000) {
+            Some(c) => (c.items.clone(), c.icons.clone(), true),
+            None => (fetch_appx(force)?, HashMap::new(), false),
         }
     };
-    let rules = state.rules.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let rules_guard = state.rules.read().unwrap_or_else(|e| e.into_inner());
+    let rules = &*rules_guard;
     let mut apps = Vec::new();
     let mut summary = DebloatSummary::default();
     for p in &items {
@@ -200,7 +194,7 @@ pub fn list_debloat(state: &AppState, force: bool) -> Result<Value, String> {
             continue;
         }
         let critical = rules.is_critical_app(&p.name, &p.family);
-        let catalog = rules.apps.catalog.iter().find(|c| c.id.eq_ignore_ascii_case(&p.name));
+        let catalog = rules.find_catalog(&p.name);
         let display_name = catalog.map(|c| c.name.clone()).unwrap_or_else(|| pretty_name(&p.name));
         let risk = if critical { "critical".to_string() } else { catalog.map(|c| c.risk.clone()).unwrap_or_else(|| "caution".into()) };
         let recommend = if critical { "keep".to_string() } else { catalog.map(|c| c.recommend.clone()).unwrap_or_else(|| "keep".into()) };
@@ -239,9 +233,13 @@ pub fn list_debloat(state: &AppState, force: bool) -> Result<Value, String> {
             icon: if icon.is_empty() { None } else { Some(icon) },
         });
     }
+    drop(rules_guard);
     {
-        let mut guard = state.appx_cache.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = Some(AppxCache { ts: now_ms(), items: items.clone(), icons: icons.clone() });
+        // 仅重新拉取应用列表后回写缓存；命中缓存时不再重复克隆写回
+        if !from_cache {
+            let mut guard = state.appx_cache.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = Some(AppxCache { ts: now_ms(), items: items.clone(), icons: icons.clone() });
+        }
     }
     // 推荐卸载的排前面，其次按名称
     apps.sort_by(|a, b| {

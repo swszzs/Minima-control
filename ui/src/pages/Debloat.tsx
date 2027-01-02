@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
@@ -15,7 +15,7 @@ import {
   Sparkles,
   Trash2,
   X,
-} from 'lucide-react';
+} from '../components/icons';
 import { call } from '../api';
 import type { AppCtx } from '../ctx';
 import { EmptyState, Panel, PageHead, RecommendButton, Segmented, Spinner, Tag, Toggle } from '../components/ui';
@@ -30,6 +30,54 @@ const RECOMMEND_LABEL: Record<string, { label: string; tone: 'red' | 'orange' | 
   disable: { label: '推荐禁用', tone: 'orange' },
   keep: { label: '建议保留', tone: 'muted' },
 };
+
+/** 单行应用卡片：搜索/筛选与每秒指标刷新时保持已渲染行不变 */
+const DebloatRow = React.memo(function DebloatRow({
+  a,
+  decision,
+  onSet,
+}: {
+  a: DebloatApp;
+  decision: Decision;
+  onSet: (fullName: string, d: Decision) => void;
+}) {
+  const rec = RECOMMEND_LABEL[a.recommend] || RECOMMEND_LABEL.keep;
+  return (
+    <div className={`debloat-row ${a.critical ? 'is-critical' : ''} ${decision === 'uninstall' ? 'is-uninstall' : decision === 'disable' && !a.backgroundDisabled ? 'is-disable' : ''}`}>
+      <div className="debloat-avatar">
+        {a.icon ? <img src={a.icon} alt="" draggable={false} loading="lazy" /> : a.displayName.slice(0, 1).toUpperCase()}
+      </div>
+      <div className="debloat-info">
+        <div className="debloat-name-row">
+          <span className="debloat-name">{a.displayName}</span>
+          <Tag tone={rec.tone}>{rec.label}</Tag>
+          {a.critical && <Tag tone="red"><Lock size={10} /> 系统关键</Tag>}
+          {a.backgroundDisabled && <Tag tone="muted"><Ban size={10} /> 后台已禁用</Tag>}
+          <span className="debloat-cat">{a.category}</span>
+        </div>
+        <div className="debloat-pkg">{a.name} · v{a.version}</div>
+        <div className="debloat-desc">{a.desc}</div>
+      </div>
+      <div className="debloat-action">
+        {a.critical ? (
+          <span className="locked-cell"><ShieldCheck size={14} /> 受保护</span>
+        ) : (
+          <Segmented<Decision>
+            size="sm"
+            value={decision}
+            onChange={(v) => onSet(a.fullName, v)}
+            options={[
+              { value: 'keep', label: '保留' },
+              { value: 'disable', label: '禁用' },
+              { value: 'uninstall', label: '卸载' },
+              ...(a.backgroundDisabled ? [{ value: 'enable' as Decision, label: '恢复' }] : []),
+            ]}
+          />
+        )}
+      </div>
+    </div>
+  );
+});
 
 export default function Debloat({ ctx }: { ctx: AppCtx }) {
   const [sub, setSub] = useState<SubTab>('apps');
@@ -126,9 +174,9 @@ export default function Debloat({ ctx }: { ctx: AppCtx }) {
       });
   }, [apps, search, filter]);
 
-  const setDecision = (fullName: string, d: Decision) => {
+  const setDecision = useCallback((fullName: string, d: Decision) => {
     setDecisions((prev) => ({ ...prev, [fullName]: d }));
-  };
+  }, []);
 
   const applyRecommendedPlan = () => {
     const next: Record<string, Decision> = {};
@@ -364,45 +412,9 @@ export default function Debloat({ ctx }: { ctx: AppCtx }) {
               <EmptyState icon={<PackageX size={26} />} title="没有匹配的预装应用" desc="尝试切换筛选条件或清空搜索。" />
             ) : (
               <div className="debloat-list">
-                {filteredApps.map((a) => {
-                  const d = decisionOf(a);
-                  const rec = RECOMMEND_LABEL[a.recommend] || RECOMMEND_LABEL.keep;
-                  return (
-                    <div key={a.fullName} className={`debloat-row ${a.critical ? 'is-critical' : ''} ${d === 'uninstall' ? 'is-uninstall' : d === 'disable' && !a.backgroundDisabled ? 'is-disable' : ''}`}>
-                      <div className="debloat-avatar">
-                        {a.icon ? <img src={a.icon} alt="" draggable={false} loading="lazy" /> : a.displayName.slice(0, 1).toUpperCase()}
-                      </div>
-                      <div className="debloat-info">
-                        <div className="debloat-name-row">
-                          <span className="debloat-name">{a.displayName}</span>
-                          <Tag tone={rec.tone}>{rec.label}</Tag>
-                          {a.critical && <Tag tone="red"><Lock size={10} /> 系统关键</Tag>}
-                          {a.backgroundDisabled && <Tag tone="muted"><Ban size={10} /> 后台已禁用</Tag>}
-                          <span className="debloat-cat">{a.category}</span>
-                        </div>
-                        <div className="debloat-pkg">{a.name} · v{a.version}</div>
-                        <div className="debloat-desc">{a.desc}</div>
-                      </div>
-                      <div className="debloat-action">
-                        {a.critical ? (
-                          <span className="locked-cell"><ShieldCheck size={14} /> 受保护</span>
-                        ) : (
-                          <Segmented<Decision>
-                            size="sm"
-                            value={d}
-                            onChange={(v) => setDecision(a.fullName, v)}
-                            options={[
-                              { value: 'keep', label: '保留' },
-                              { value: 'disable', label: '禁用' },
-                              { value: 'uninstall', label: '卸载' },
-                              ...(a.backgroundDisabled ? [{ value: 'enable' as Decision, label: '恢复' }] : []),
-                            ]}
-                          />
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+                {filteredApps.map((a) => (
+                  <DebloatRow key={a.fullName} a={a} decision={decisionOf(a)} onSet={setDecision} />
+                ))}
               </div>
             )}
             <div className="table-foot">

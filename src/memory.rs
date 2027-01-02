@@ -18,7 +18,7 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_SET_QUOTA,
 };
 
-use crate::processes::ECO_SKIP_NAMES;
+use crate::processes::is_eco_skip_name;
 use crate::state::AppState;
 use crate::util::{is_admin, wide};
 
@@ -180,13 +180,12 @@ fn trim_working_sets(state: &Arc<AppState>) -> u32 {
             c.items
                 .values()
                 .filter(|p| {
-                    let n = p.name.to_lowercase();
                     !p.protected
                         && !p.is_foreground
                         && !p.is_game
                         && p.pid != std::process::id()
                         && p.memory_mb >= 25.0
-                        && !ECO_SKIP_NAMES.contains(&n.as_str())
+                        && !is_eco_skip_name(&p.name)
                 })
                 .map(|p| (p.pid, p.name.clone(), p.memory_mb))
                 .collect()

@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { HardDrive, Info, Lock, RefreshCw, Rocket, Search, Server, ShieldCheck, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { HardDrive, Info, Lock, RefreshCw, Rocket, Search, Server, ShieldCheck, X } from '../components/icons';
 import { call } from '../api';
 import type { AppCtx } from '../ctx';
 import { EmptyState, Panel, PageHead, RecommendButton, Segmented, Spinner, Tag, Toggle } from '../components/ui';
@@ -19,7 +19,47 @@ function isSelfItem(item: StartupItem) {
   return name === 'minima' || name === 'minima.lnk' || cmd.includes('minima.exe') || cmd.includes('\\minima\\') || cmd.includes('minima.lnk');
 }
 
+/** 表格行：仅在条目数据或忙碌状态变化时重渲染 */
+const StartupRow = React.memo(function StartupRow({
+  item,
+  pending,
+  onToggle,
+}: {
+  item: StartupItem;
+  pending: boolean;
+  onToggle: (item: StartupItem, next: boolean) => void;
+}) {
+  return (
+    <tr className={!item.enabled ? 'row-disabled' : ''}>
+      <td>
+        <div className="startup-name">{item.name}</div>
+        <div className="startup-desc">{item.desc}</div>
+      </td>
+      <td><Tag tone={item.kind === 'driver' ? 'orange' : item.kind === 'service' ? 'cyan' : item.kind === 'uwp' ? 'violet' : 'muted'}>{kindLabel(item.kind)}</Tag></td>
+      <td><div className="startup-cmd" title={item.command}>{item.command || '—'}</div></td>
+      <td><div className="startup-loc" title={item.location}>{item.location}</div></td>
+      <td>
+        <div className="tag-row">
+          <Tag tone={riskTone(item.risk)}>{riskLabel(item.risk)}</Tag>
+          {item.needsAdmin && <Tag tone="muted" outline>管理员</Tag>}
+        </div>
+      </td>
+      <td className="act-col">
+        {item.canToggle ? (
+          <div className="toggle-cell">
+            {pending && <Spinner size={14} />}
+            <Toggle checked={item.enabled} disabled={pending} onChange={(v) => onToggle(item, v)} title={item.enabled ? '禁用' : '启用'} />
+          </div>
+        ) : (
+          <span className="locked-cell" title={item.desc || '受保护的系统组件'}><Lock size={14} /> 受保护</span>
+        )}
+      </td>
+    </tr>
+  );
+});
+
 export default function Startup({ ctx }: { ctx: AppCtx }) {
+  const { toast, confirm, refreshHealth, refreshChanges } = ctx;
   const [items, setItems] = useState<StartupItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<TabKey>('all');
@@ -65,9 +105,9 @@ export default function Startup({ ctx }: { ctx: AppCtx }) {
       .sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name));
   }, [items, tab, search]);
 
-  const toggleItem = async (item: StartupItem, next: boolean) => {
+  const toggleItem = useCallback(async (item: StartupItem, next: boolean) => {
     if (!next && (item.kind === 'service' || item.kind === 'driver' || item.risk === 'caution')) {
-      const ok = await ctx.confirm({
+      const ok = await confirm({
         title: item.kind === 'driver' ? '禁用该驱动？' : item.kind === 'service' ? '禁用该服务？' : `禁用「${item.name}」？`,
         eyebrow: item.kind === 'driver' ? 'DISABLE DRIVER' : 'DISABLE ENTRY',
         tone: 'danger',
@@ -82,15 +122,15 @@ export default function Startup({ ctx }: { ctx: AppCtx }) {
     try {
       const updated = await call<StartupItem>('startup.toggle', { id: item.id, enabled: next });
       setItems((prev) => prev.map((i) => (i.id === item.id ? updated : i)));
-      ctx.toast('success', next ? '已启用' : '已禁用', `${item.name} · ${kindLabel(item.kind)}`);
-      void ctx.refreshHealth();
-      void ctx.refreshChanges();
+      toast('success', next ? '已启用' : '已禁用', `${item.name} · ${kindLabel(item.kind)}`);
+      void refreshHealth();
+      void refreshChanges();
     } catch (e) {
-      ctx.toast('error', '操作失败', e instanceof Error ? e.message : String(e));
+      toast('error', '操作失败', e instanceof Error ? e.message : String(e));
     } finally {
       setPendingId(null);
     }
-  };
+  }, [confirm, toast, refreshHealth, refreshChanges]);
 
   const applyRecommended = async () => {
     const targets = items.filter(
@@ -217,31 +257,7 @@ export default function Startup({ ctx }: { ctx: AppCtx }) {
               </thead>
               <tbody>
                 {filtered.map((item) => (
-                  <tr key={item.id} className={!item.enabled ? 'row-disabled' : ''}>
-                    <td>
-                      <div className="startup-name">{item.name}</div>
-                      <div className="startup-desc">{item.desc}</div>
-                    </td>
-                    <td><Tag tone={item.kind === 'driver' ? 'orange' : item.kind === 'service' ? 'cyan' : item.kind === 'uwp' ? 'violet' : 'muted'}>{kindLabel(item.kind)}</Tag></td>
-                    <td><div className="startup-cmd" title={item.command}>{item.command || '—'}</div></td>
-                    <td><div className="startup-loc" title={item.location}>{item.location}</div></td>
-                    <td>
-                      <div className="tag-row">
-                        <Tag tone={riskTone(item.risk)}>{riskLabel(item.risk)}</Tag>
-                        {item.needsAdmin && <Tag tone="muted" outline>管理员</Tag>}
-                      </div>
-                    </td>
-                    <td className="act-col">
-                      {item.canToggle ? (
-                        <div className="toggle-cell">
-                          {pendingId === item.id && <Spinner size={14} />}
-                          <Toggle checked={item.enabled} disabled={pendingId === item.id} onChange={(v) => void toggleItem(item, v)} title={item.enabled ? '禁用' : '启用'} />
-                        </div>
-                      ) : (
-                        <span className="locked-cell" title={item.desc || '受保护的系统组件'}><Lock size={14} /> 受保护</span>
-                      )}
-                    </td>
-                  </tr>
+                  <StartupRow key={item.id} item={item} pending={pendingId === item.id} onToggle={toggleItem} />
                 ))}
               </tbody>
             </table>

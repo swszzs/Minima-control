@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   Activity,
   Clock,
@@ -6,6 +6,7 @@ import {
   Gamepad2,
   Info,
   Leaf,
+  MemoryStick,
   Monitor,
   Play,
   Plus,
@@ -17,7 +18,7 @@ import {
   Trophy,
   X,
   Zap,
-} from 'lucide-react';
+} from '../components/icons';
 import { call } from '../api';
 import type { AppCtx } from '../ctx';
 import { Modal, Panel, PageHead, RecommendButton, Select, Spinner, Tag, Toggle } from '../components/ui';
@@ -26,6 +27,7 @@ import type { GameRule, GameSession, Scene } from '../types';
 
 const STRATEGY_DEFS: { key: keyof AppCtx['settings']['game']; title: string; desc: string; icon: React.ReactNode; tag?: string }[] = [
   { key: 'ecoqosBackground', title: '后台 EcoQoS 效率模式', desc: '游戏时把后台进程切换为效率模式，将 CPU / GPU 调度优先让给游戏进程。', icon: <Leaf size={15} />, tag: '推荐' },
+  { key: 'memoryTrim', title: '后台内存管控', desc: '把第三方后台进程的内存优先级降到最低并回收其工作集，腾出内存给游戏；不挂起、不结束进程，退出游戏自动恢复内存优先级。', icon: <MemoryStick size={15} />, tag: '推荐' },
   { key: 'boostForeground', title: '提升游戏进程优先级', desc: '清除游戏进程的 EcoQoS 限制，并把进程优先级提升为「高」。', icon: <Zap size={15} />, tag: '推荐' },
   { key: 'highPerfPower', title: '切换高性能电源方案', desc: '进入游戏自动切换到高性能 / 卓越性能方案，退出时恢复原方案。', icon: <Activity size={15} />, tag: '推荐' },
   { key: 'pauseMaintenance', title: '暂停自动维护', desc: '游戏期间暂停垃圾清理、更新扫描、索引与备份等后台任务。', icon: <Shield size={15} />, tag: '推荐' },
@@ -34,8 +36,47 @@ const STRATEGY_DEFS: { key: keyof AppCtx['settings']['game']; title: string; des
   { key: 'disableFso', title: '关闭全屏优化', desc: '写入 AppCompatFlags 关闭该游戏的全屏优化，减少合成开销；可随时还原。', icon: <Gamepad2 size={15} />, tag: '谨慎' },
 ];
 
+/** 规则库条目：列表滚动/实时指标刷新时保持稳定渲染 */
+const LibraryItem = React.memo(function LibraryItem({
+  g,
+  disabled,
+  removing,
+  onEnter,
+  onRemove,
+}: {
+  g: GameRule;
+  disabled: boolean;
+  removing: boolean;
+  onEnter: (g: GameRule) => void;
+  onRemove: (g: GameRule) => void;
+}) {
+  return (
+    <div className={`library-item ${g.custom ? 'is-custom' : ''}`}>
+      <div className="library-icon"><Gamepad2 size={16} /></div>
+      <div className="library-info">
+        <div className="library-name">
+          {g.name}
+          {g.custom && <Tag tone="violet" outline>自定义</Tag>}
+        </div>
+        <div className="library-exe">{g.exe}</div>
+        <div className="library-sub">{g.genre || '未分类'}{g.publisher ? ` · ${g.publisher}` : ''}</div>
+      </div>
+      <div className="library-actions">
+        <button className="row-act" title={`以「${g.name}」手动进入游戏场景`} onClick={() => onEnter(g)} disabled={disabled}>
+          <Play size={14} />
+        </button>
+        {g.custom && (
+          <button className="row-act row-act--danger" title="移除自定义游戏" onClick={() => onRemove(g)} disabled={removing}>
+            {removing ? <Spinner size={14} /> : <Trash2 size={14} />}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+});
+
 export default function GameCenter({ ctx }: { ctx: AppCtx }) {
-  const { scene, settings, library, sessions, metrics } = ctx;
+  const { scene, settings, library, sessions, metrics, toast, confirm, refreshHealth, reloadBootstrap } = ctx;
   const [search, setSearch] = useState('');
   const [genre, setGenre] = useState('all');
   const [addOpen, setAddOpen] = useState(false);
@@ -90,8 +131,8 @@ export default function GameCenter({ ctx }: { ctx: AppCtx }) {
     }
   };
 
-  const removeCustom = async (g: GameRule) => {
-    const ok = await ctx.confirm({
+  const removeCustom = useCallback(async (g: GameRule) => {
+    const ok = await confirm({
       title: '移除自定义游戏？',
       eyebrow: 'REMOVE RULE',
       tone: 'danger',
@@ -102,26 +143,26 @@ export default function GameCenter({ ctx }: { ctx: AppCtx }) {
     setRemoving(g.exe);
     try {
       await call('game.removeCustom', { exe: g.exe });
-      await ctx.reloadBootstrap();
-      ctx.toast('success', '已移除自定义规则', g.name);
+      await reloadBootstrap();
+      toast('success', '已移除自定义规则', g.name);
     } catch (e) {
-      ctx.toast('error', '移除失败', e instanceof Error ? e.message : String(e));
+      toast('error', '移除失败', e instanceof Error ? e.message : String(e));
     } finally {
       setRemoving(null);
     }
-  };
+  }, [confirm, reloadBootstrap, toast]);
 
-  const manualEnter = async (g: GameRule) => {
+  const manualEnter = useCallback(async (g: GameRule) => {
     try {
       const res = await call<Scene>('game.enter', { exe: g.exe, name: g.name });
-      ctx.toast('success', '已进入游戏场景', `${g.name} · 手动模式`);
+      toast('success', '已进入游戏场景', `${g.name} · 手动模式`);
       // 后端会广播 scene 事件；同时刷新健康分
-      void ctx.refreshHealth();
+      void refreshHealth();
       return res;
     } catch (e) {
-      ctx.toast('error', '进入游戏模式失败', e instanceof Error ? e.message : String(e));
+      toast('error', '进入游戏模式失败', e instanceof Error ? e.message : String(e));
     }
-  };
+  }, [refreshHealth, toast]);
 
   const applyRecommended = async () => {
     const ok = await ctx.confirm({
@@ -129,7 +170,7 @@ export default function GameCenter({ ctx }: { ctx: AppCtx }) {
       tone: 'lime',
       message: '将开启推荐的场景策略与自动识别，适合大多数游戏场景。谨慎项（关闭全屏优化、静音通知）保持默认关闭。',
       details: [
-        '开启：后台 EcoQoS、提升游戏进程优先级、高性能电源方案、暂停自动维护、GPU 高性能偏好',
+        '开启：后台 EcoQoS、后台内存管控、提升游戏进程优先级、高性能电源方案、暂停自动维护、GPU 高性能偏好',
         '开启：自动识别游戏启动与前台切换',
         '所有写入注册表的策略（GPU 偏好等）均可还原',
       ],
@@ -140,6 +181,7 @@ export default function GameCenter({ ctx }: { ctx: AppCtx }) {
       autoGameMode: true,
       game: {
         ecoqosBackground: true,
+        memoryTrim: true,
         boostForeground: true,
         highPerfPower: true,
         pauseMaintenance: true,
@@ -192,6 +234,7 @@ export default function GameCenter({ ctx }: { ctx: AppCtx }) {
                     <Tag tone="cyan"><Clock size={11} /> 已运行 {formatUptime(ctx.nowMs - elapsedMs, ctx.nowMs)}</Tag>
                     <Tag tone={scene.powerPlan.switched ? 'lime' : 'muted'}>电源 {scene.powerPlan.name}</Tag>
                     <Tag tone="green"><Leaf size={11} /> EcoQoS {scene.ecoManaged}</Tag>
+                    {scene.memoryTrimmed > 0 && <Tag tone="violet"><MemoryStick size={11} /> 内存管控 {scene.memoryTrimmed}</Tag>}
                     {scene.maintenancePaused && <Tag tone="lime">自动维护已暂停</Tag>}
                     {scene.notificationsMuted && <Tag tone="orange">通知已静音</Tag>}
                   </div>
@@ -294,7 +337,7 @@ export default function GameCenter({ ctx }: { ctx: AppCtx }) {
           </div>
           <div className="info-banner">
             <Leaf size={15} />
-            <span><b>EcoQoS 分配策略：</b>游戏模式下，游戏进程清除效率模式并提升为高优先级；其余后台进程统一开启 EcoQoS 效率模式，CPU 与 GPU 调度优先服务前台游戏。退出游戏后恢复原优先级，并按「后台能效」总开关决定是否继续对后台进程启用。</span>
+            <span><b>EcoQoS 与内存管控策略：</b>游戏模式下，游戏进程清除效率模式并提升为高优先级；其余后台进程开启 EcoQoS 效率模式，符合条件的第三方后台进程还会被降低内存优先级并回收工作集（页面换出到待机列表/页面文件，需要时由系统自动换回，不挂起也不结束进程）。退出游戏后恢复原优先级与内存优先级，并按「后台能效」总开关决定是否继续对后台进程启用。</span>
           </div>
         </Panel>
       </div>
@@ -326,27 +369,14 @@ export default function GameCenter({ ctx }: { ctx: AppCtx }) {
         <div className="library-grid">
           {filteredGames.length === 0 && <div className="empty-inline">没有匹配的游戏规则</div>}
           {filteredGames.map((g) => (
-            <div className={`library-item ${g.custom ? 'is-custom' : ''}`} key={g.exe}>
-              <div className="library-icon"><Gamepad2 size={16} /></div>
-              <div className="library-info">
-                <div className="library-name">
-                  {g.name}
-                  {g.custom && <Tag tone="violet" outline>自定义</Tag>}
-                </div>
-                <div className="library-exe">{g.exe}</div>
-                <div className="library-sub">{g.genre || '未分类'}{g.publisher ? ` · ${g.publisher}` : ''}</div>
-              </div>
-              <div className="library-actions">
-                <button className="row-act" title={`以「${g.name}」手动进入游戏场景`} onClick={() => void manualEnter(g)} disabled={scene.gameMode}>
-                  <Play size={14} />
-                </button>
-                {g.custom && (
-                  <button className="row-act row-act--danger" title="移除自定义游戏" onClick={() => void removeCustom(g)} disabled={removing === g.exe}>
-                    {removing === g.exe ? <Spinner size={14} /> : <Trash2 size={14} />}
-                  </button>
-                )}
-              </div>
-            </div>
+            <LibraryItem
+              key={g.exe}
+              g={g}
+              disabled={scene.gameMode}
+              removing={removing === g.exe}
+              onEnter={manualEnter}
+              onRemove={removeCustom}
+            />
           ))}
         </div>
         <div className="table-foot">

@@ -59,6 +59,7 @@ export interface OverlayConfig {
 
 export interface GameStrategy {
   ecoqosBackground: boolean;
+  memoryTrim: boolean;
   highPerfPower: boolean;
   pauseMaintenance: boolean;
   muteNotifications: boolean;
@@ -148,6 +149,7 @@ export interface Scene {
   powerPlan: { guid: string; name: string; switched: boolean };
   notificationsMuted: boolean;
   ecoManaged: number;
+  memoryTrimmed: number;
   autoDetect: boolean;
   strategy: GameStrategy;
   fps: number | null;

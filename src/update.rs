@@ -8,7 +8,7 @@ use crate::state::AppState;
 use crate::util::{app_data_dir, atomic_write, http_get_https, powershell_exe, ps_encoded_command, sha256_hex};
 
 /// 与打包脚本写入 latest.json 的 version_code 对应
-pub const APP_VERSION_CODE: u64 = 20321;
+pub const APP_VERSION_CODE: u64 = 20322;
 
 fn ps_escape(s: &str) -> String {
     s.replace('\'', "''")

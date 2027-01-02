@@ -12,7 +12,7 @@ This project's own code is released under the [MIT](LICENSE) license. Release pa
 
 ## Rust / npm dependencies
 
-Libraries brought in via Cargo and npm at build time (such as `wry`, `tao`, `rusqlite`, `sysinfo`, `windows-sys`, `serde`, `include_dir`, `embed-resource`, React, Vite and lucide-react) **are not distributed as separate files**; their code is statically linked or bundled into the artifacts. Complete lists and versions:
+Libraries brought in via Cargo and npm at build time (such as `wry`, `tao`, `rusqlite`, `sysinfo`, `windows-sys`, `serde`, `include_dir`, `embed-resource`, React and Vite) **are not distributed as separate files**; their code is statically linked or bundled into the artifacts. Complete lists and versions:
 
 - `Cargo.lock`
 - `ui/package-lock.json`
@@ -25,4 +25,4 @@ The upstream binaries above are **outside this project's signing scope**: they a
 
 ## Icon and visual assets
 
-`assets/minima.ico` is made by this project.
+`assets/minima.ico`, the `LogoMark` brand mark and the UI icon set (`ui/src/components/icons.tsx`) are all made by this project; no third-party icon assets are used.

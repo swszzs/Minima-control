@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, Check, ChevronDown, Info, Loader2, Sparkles, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, Info, Loader2, Sparkles, X } from './icons';
 import type { ToastItem } from '../types';
 
 export function Panel({

@@ -75,20 +75,21 @@ pub fn list_adapters() -> Vec<GpuAdapter> {
             continue;
         }
         let key = format!("{}\\{}", CLASS_KEY, sub);
-        let Some(name) = winreg::get_string(RegRoot::HKLM, &key, "DriverDesc") else { continue };
+        let Some(reg) = winreg::RegKey::open(RegRoot::HKLM, &key) else { continue };
+        let Some(name) = reg.get_string("DriverDesc") else { continue };
         let name = name.trim().to_string();
         let lower = name.to_lowercase();
         if name.is_empty() || lower.contains("oray") || lower.contains("virtual") || lower.contains("remote display") || lower.contains("idd") {
             continue;
         }
-        let provider = winreg::get_string(RegRoot::HKLM, &key, "ProviderName").unwrap_or_default();
+        let provider = reg.get_string("ProviderName").unwrap_or_default();
         let vendor = vendor_of(&name, &provider);
-        let driver_version = winreg::get_string(RegRoot::HKLM, &key, "DriverVersion").unwrap_or_default();
+        let driver_version = reg.get_string("DriverVersion").unwrap_or_default();
         let vram = parse_vram(
-            winreg::get(RegRoot::HKLM, &key, "HardwareInformation.qwMemorySize")
-                .or_else(|| winreg::get(RegRoot::HKLM, &key, "HardwareInformation.MemorySize")),
+            reg.get("HardwareInformation.qwMemorySize")
+                .or_else(|| reg.get("HardwareInformation.MemorySize")),
         );
-        let device_id = winreg::get_string(RegRoot::HKLM, &key, "MatchingDeviceId").unwrap_or_default();
+        let device_id = reg.get_string("MatchingDeviceId").unwrap_or_default();
         out.push(GpuAdapter { name, vendor_label: vendor_label(&vendor).into(), vendor, driver_version, vram_gb: vram, device_id });
     }
     // 独立显卡优先展示

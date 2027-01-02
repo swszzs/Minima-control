@@ -10,7 +10,7 @@ import {
   Sparkles,
   Trash2,
   Zap,
-} from 'lucide-react';
+} from '../components/icons';
 import { call } from '../api';
 import type { AppCtx } from '../ctx';
 import { EmptyState, Panel, PageHead, RecommendButton, Select, Spinner, Tag, Toggle } from '../components/ui';

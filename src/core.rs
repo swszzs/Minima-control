@@ -52,6 +52,8 @@ impl Default for OverlayConfig {
 #[serde(rename_all = "camelCase", default)]
 pub struct GameStrategy {
     pub ecoqos_background: bool,
+    /// 后台内存管控：降低第三方后台进程内存优先级并回收其工作集（非挂起/非结束）
+    pub memory_trim: bool,
     pub high_perf_power: bool,
     pub pause_maintenance: bool,
     pub mute_notifications: bool,
@@ -65,6 +67,7 @@ impl Default for GameStrategy {
         GameStrategy {
             // 开关默认全部关闭，点击「一键推荐设置」后按推荐开启
             ecoqos_background: false,
+            memory_trim: false,
             high_perf_power: false,
             pause_maintenance: false,
             mute_notifications: false,
@@ -272,6 +275,7 @@ mod tests {
         assert!(!s.auto_maintenance, "自动维护默认关闭");
         assert!(!s.auto_game_mode, "自动识别游戏默认关闭");
         assert!(!s.game.gpu_preference, "GPU 高性能偏好默认关闭");
+        assert!(!s.game.memory_trim, "后台内存管控默认关闭");
         assert!(!s.game.mute_notifications && !s.game.disable_fso, "谨慎项默认关闭");
         assert!(!s.auto_update, "自动更新默认关闭");
         assert!(s.auto_start && s.confirm_dangerous, "开机自启动与危险操作二次确认默认开启");

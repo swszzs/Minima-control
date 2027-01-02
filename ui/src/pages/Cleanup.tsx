@@ -15,7 +15,7 @@ import {
   Timer,
   Trash2,
   Wrench,
-} from 'lucide-react';
+} from '../components/icons';
 import { call } from '../api';
 import type { AppCtx } from '../ctx';
 import { Panel, PageHead, RecommendButton, Select, Spinner, Tag, Toggle } from '../components/ui';

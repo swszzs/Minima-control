@@ -10,7 +10,7 @@ import {
   Rocket,
   ShieldCheck,
   Sparkles,
-} from 'lucide-react';
+} from '../components/icons';
 import { call } from '../api';
 import type { AppCtx } from '../ctx';
 import { Panel, PageHead, Spinner, Tag, Toggle } from '../components/ui';
@@ -19,6 +19,12 @@ import { formatBytes, formatDateTime } from '../format';
 
 /// 各版本内置更新说明：仅展示当前版本自身的内容，不混入历史版本
 const VERSION_NOTES: Record<string, string[]> = {
+  '0.1.18': [
+    '优化了软件性能，软件本身占用',
+    '修复了部分已知bug',
+    '修复系统总览与性能监控的 CPU 频率长期显示 0.00 GHz 的问题，改为实时读取当前主频',
+    '修复微信小程序容器 WeChatAppEx 等聊天组件被游戏启发式规则误判为游戏的问题，避免错误触发游戏模式与帧率采集',
+  ],
   '0.1.17': [
     '新增「更新管理」页面：支持将 Windows 更新暂停至 9999 年并自动续期，Windows 10 / 旧版 Windows 11 额外写入兼容策略，可一键恢复更新并还原原设置',
     '「设置还原 → 功能模块」新增「更新管理」开关，默认开启，一键推荐设置同步开启',
@@ -103,7 +109,7 @@ export default function Update({ ctx }: { ctx: AppCtx }) {
   };
 
   const currentVersion = info?.currentVersion || ctx.caps.appVersion;
-  const currentCode = info?.currentVersionCode ?? 20321;
+  const currentCode = info?.currentVersionCode ?? 20322;
   // 更新源返回的 notes 仅对最新版本有效：仅当最新版本就是当前版本时直接使用，否则回退到内置的当前版本说明
   const currentNotes = latest && latest.version === currentVersion && latest.notes && latest.notes.length > 0
     ? latest.notes

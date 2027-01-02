@@ -33,6 +33,10 @@ pub struct AppState {
     pub net_ping_ms: Mutex<Option<f32>>,
     pub appx_cache: Mutex<Option<AppxCache>>,
     pub shutting_down: AtomicBool,
+    /// 性能监控模块开关（高频采集线程只读原子变量，避免每秒克隆整份设置）
+    pub monitor_enabled: AtomicBool,
+    /// 自动内存清理是否需要在窗口隐藏时继续采样（阈值触发依赖实时内存占用）
+    pub auto_clean_active: AtomicBool,
     pub power_ac: AtomicBool,
     pub last_reconcile: AtomicU64,
     pub last_rules_fp: Mutex<String>,
@@ -86,7 +90,10 @@ impl AppState {
         } else {
             init_now
         };
+        let auto_clean_active = settings.auto_memory_clean && settings.modules.memory && !settings.memory_clean_methods.is_empty();
         let state = Arc::new(AppState {
+            monitor_enabled: AtomicBool::new(settings.modules.monitor),
+            auto_clean_active: AtomicBool::new(auto_clean_active),
             db,
             settings: RwLock::new(settings),
             rules: RwLock::new(rules),
@@ -144,6 +151,9 @@ impl AppState {
     pub fn save_settings(&self, settings: &Settings) {
         let mut s = settings.clone();
         s.clamp();
+        self.monitor_enabled.store(s.modules.monitor, Ordering::Relaxed);
+        self.auto_clean_active
+            .store(s.auto_memory_clean && s.modules.memory && !s.memory_clean_methods.is_empty(), Ordering::Relaxed);
         if let Ok(mut guard) = self.settings.write() {
             *guard = s.clone();
         }

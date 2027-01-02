@@ -79,10 +79,24 @@ export async function call<T = any>(cmd: string, args: Record<string, any> = {})
   }
   return new Promise<T>((resolve, reject) => {
     const id = ++seq;
-    pending.set(id, { resolve, reject });
+    // 兜底超时：避免后台极端无响应时 pending 条目永久驻留
+    const timer = window.setTimeout(() => {
+      if (pending.delete(id)) reject(new Error('后台响应超时，请稍后重试'));
+    }, 600_000);
+    pending.set(id, {
+      resolve: (v) => {
+        window.clearTimeout(timer);
+        resolve(v);
+      },
+      reject: (e) => {
+        window.clearTimeout(timer);
+        reject(e);
+      },
+    });
     try {
       window.ipc!.postMessage(JSON.stringify({ id, cmd, args }));
     } catch (e) {
+      window.clearTimeout(timer);
       pending.delete(id);
       reject(e instanceof Error ? e : new Error(String(e)));
     }

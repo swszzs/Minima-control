@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Cpu,
@@ -14,7 +14,7 @@ import {
   Skull,
   Thermometer,
   X,
-} from 'lucide-react';
+} from '../components/icons';
 import { call } from '../api';
 import type { AppCtx } from '../ctx';
 import { AreaChart, Sparkline } from '../components/charts';
@@ -56,13 +56,117 @@ const PRIORITIES = [
   { value: 'high', label: '高' },
 ];
 
+const PRIORITY_LABEL = new Map(PRIORITIES.map((x) => [x.value, x.label]));
+
+/** 进程行：仅在自身数据或忙碌状态变化时重渲染，避免每秒指标刷新导致整张表重算 */
+const ProcRow = React.memo(function ProcRow({
+  p,
+  pending,
+  onEco,
+  onPriority,
+  onKill,
+}: {
+  p: ProcessInfo;
+  pending: 'eco' | 'kill' | null;
+  onEco: (p: ProcessInfo) => void;
+  onPriority: (p: ProcessInfo, priority: string) => void;
+  onKill: (p: ProcessInfo) => void;
+}) {
+  const busy = pending !== null;
+  return (
+    <tr className={`${p.isForeground ? 'row-fg' : ''} ${p.isGame ? 'row-game' : ''}`}>
+      <td>
+        <div className="proc-cell">
+          <span className={`proc-dot ${p.isGame ? 'is-game' : p.isForeground ? 'is-fg' : p.eco ? 'is-eco' : p.protected ? 'is-sys' : ''}`} />
+          <div className="proc-name-wrap">
+            <div className="proc-name">{p.name}</div>
+            <div className="proc-path" title={p.exe}>{p.exe || '系统进程'}</div>
+          </div>
+        </div>
+      </td>
+      <td className="num mono">{p.pid}</td>
+      <td className="num">
+        <div className="cpu-cell">
+          <b>{p.cpu.toFixed(1)}%</b>
+          <div className="cpu-bar"><i style={{ width: `${Math.min(100, p.cpu)}%` }} /></div>
+        </div>
+      </td>
+      <td className="num mono">{p.memoryMb >= 1024 ? `${(p.memoryMb / 1024).toFixed(2)} GB` : `${p.memoryMb.toFixed(1)} MB`}</td>
+      <td>
+        <div className="tag-row">
+          {p.isGame && <Tag tone="cyan">游戏</Tag>}
+          {p.isForeground && <Tag tone="lime">前台</Tag>}
+          {p.eco && <Tag tone="green">EcoQoS</Tag>}
+          {p.protected && <Tag tone="muted"><Lock size={10} /> 受保护</Tag>}
+          {!p.isGame && !p.isForeground && !p.eco && !p.protected && <span className="muted-note">普通</span>}
+        </div>
+      </td>
+      <td>
+        <Select
+          value={PRIORITY_LABEL.has(p.priority) ? p.priority : 'normal'}
+          options={PRIORITIES}
+          disabled={p.protected || busy}
+          onChange={(v) => onPriority(p, v)}
+          title={p.protected ? '受保护进程不可调整' : '调整进程优先级'}
+        />
+      </td>
+      <td className="act-col">
+        <div className="row-actions">
+          <button
+            className={`row-act ${p.eco ? 'is-on' : ''}`}
+            title={p.protected ? '受保护进程不支持效率模式' : p.eco ? '关闭效率模式' : '开启效率模式（EcoQoS）'}
+            disabled={p.protected || busy}
+            onClick={() => onEco(p)}
+          >
+            {pending === 'eco' ? <Spinner size={14} /> : <Leaf size={14} />}
+          </button>
+          <button
+            className="row-act row-act--danger"
+            title={p.protected ? '受保护进程不可结束' : '结束进程'}
+            disabled={p.protected || busy}
+            onClick={() => onKill(p)}
+          >
+            {pending === 'kill' ? <Spinner size={14} /> : <Skull size={14} />}
+          </button>
+        </div>
+      </td>
+    </tr>
+  );
+});
+
 export default function Performance({ ctx }: { ctx: AppCtx }) {
-  const { metrics, history, processes, settings, caps, scene } = ctx;
+  const { metrics, history, processes, settings, caps, scene, toast, confirm } = ctx;
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<FilterKey>('all');
   const [sortKey, setSortKey] = useState<SortKey>('cpu');
-  const [pendingPid, setPendingPid] = useState<number | null>(null);
+  const [pending, setPending] = useState<{ pid: number; action: 'eco' | 'kill' | 'priority' } | null>(null);
   const [overlayBusy, setOverlayBusy] = useState(false);
+  const [opacityDraft, setOpacityDraft] = useState<number | null>(null);
+  const opacityTimer = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (opacityTimer.current !== null) window.clearTimeout(opacityTimer.current);
+  }, []);
+
+  const commitOpacity = useCallback((v: number) => {
+    if (opacityTimer.current !== null) {
+      window.clearTimeout(opacityTimer.current);
+      opacityTimer.current = null;
+    }
+    setOpacityDraft(null);
+    void ctx.setOverlay({ opacity: v / 100 });
+  }, [ctx]);
+
+  const onOpacityInput = (v: number) => {
+    setOpacityDraft(v);
+    if (opacityTimer.current !== null) window.clearTimeout(opacityTimer.current);
+    // 拖动过程中仅更新本地预览，停止拖动 180ms 后再写入后端，避免每个滑块事件都写数据库并重建窗口
+    opacityTimer.current = window.setTimeout(() => {
+      opacityTimer.current = null;
+      setOpacityDraft(null);
+      void ctx.setOverlay({ opacity: v / 100 });
+    }, 180);
+  };
 
   useEffect(() => {
     call('process.watch', { watching: true }).catch(() => undefined);
@@ -117,33 +221,33 @@ export default function Performance({ ctx }: { ctx: AppCtx }) {
     return arr;
   }, [processes, search, filter, sortKey]);
 
-  const toggleEco = async (p: ProcessInfo) => {
-    setPendingPid(p.pid);
+  const toggleEco = useCallback(async (p: ProcessInfo) => {
+    setPending({ pid: p.pid, action: 'eco' });
     try {
       await call('process.setEco', { pid: p.pid, enabled: !p.eco });
-      ctx.toast('success', p.eco ? '已关闭效率模式' : '已开启效率模式', `${p.name} (PID ${p.pid})`);
+      toast('success', p.eco ? '已关闭效率模式' : '已开启效率模式', `${p.name} (PID ${p.pid})`);
     } catch (e) {
-      ctx.toast('error', '操作失败', e instanceof Error ? e.message : String(e));
+      toast('error', '操作失败', e instanceof Error ? e.message : String(e));
     } finally {
-      setPendingPid(null);
+      setPending(null);
     }
-  };
+  }, [toast]);
 
-  const changePriority = async (p: ProcessInfo, priority: string) => {
+  const changePriority = useCallback(async (p: ProcessInfo, priority: string) => {
     if (priority === p.priority) return;
-    setPendingPid(p.pid);
+    setPending({ pid: p.pid, action: 'priority' });
     try {
       await call('process.setPriority', { pid: p.pid, priority });
-      ctx.toast('success', '优先级已调整', `${p.name} → ${PRIORITIES.find((x) => x.value === priority)?.label || priority}`);
+      toast('success', '优先级已调整', `${p.name} → ${PRIORITY_LABEL.get(priority) || priority}`);
     } catch (e) {
-      ctx.toast('error', '调整失败', e instanceof Error ? e.message : String(e));
+      toast('error', '调整失败', e instanceof Error ? e.message : String(e));
     } finally {
-      setPendingPid(null);
+      setPending(null);
     }
-  };
+  }, [toast]);
 
-  const killProc = async (p: ProcessInfo) => {
-    const ok = await ctx.confirm({
+  const killProc = useCallback(async (p: ProcessInfo) => {
+    const ok = await confirm({
       title: '结束进程？',
       eyebrow: 'TERMINATE PROCESS',
       tone: 'danger',
@@ -152,16 +256,16 @@ export default function Performance({ ctx }: { ctx: AppCtx }) {
       force: true,
     });
     if (!ok) return;
-    setPendingPid(p.pid);
+    setPending({ pid: p.pid, action: 'kill' });
     try {
       await call('process.kill', { pid: p.pid });
-      ctx.toast('success', '进程已结束', `${p.name} (PID ${p.pid})`);
+      toast('success', '进程已结束', `${p.name} (PID ${p.pid})`);
     } catch (e) {
-      ctx.toast('error', '结束进程失败', e instanceof Error ? e.message : String(e));
+      toast('error', '结束进程失败', e instanceof Error ? e.message : String(e));
     } finally {
-      setPendingPid(null);
+      setPending(null);
     }
-  };
+  }, [confirm, toast]);
 
   const overlay = settings.overlay;
   const toggleOverlayMetric = async (id: string) => {
@@ -359,13 +463,16 @@ export default function Performance({ ctx }: { ctx: AppCtx }) {
               </div>
             </div>
             <div className="field">
-              <div className="field-label">不透明度 <span className="field-value">{Math.round(overlay.opacity * 100)}%</span></div>
+              <div className="field-label">不透明度 <span className="field-value">{opacityDraft ?? Math.round(overlay.opacity * 100)}%</span></div>
               <input
                 type="range"
                 min={55}
                 max={100}
-                value={Math.round(overlay.opacity * 100)}
-                onChange={(e) => void ctx.setOverlay({ opacity: Number(e.target.value) / 100 })}
+                value={opacityDraft ?? Math.round(overlay.opacity * 100)}
+                onChange={(e) => onOpacityInput(Number(e.target.value))}
+                onPointerUp={(e) => commitOpacity(Number(e.currentTarget.value))}
+                onKeyUp={(e) => commitOpacity(Number(e.currentTarget.value))}
+                onBlur={(e) => { if (opacityDraft !== null) commitOpacity(Number(e.currentTarget.value)); }}
                 className="slider"
               />
             </div>
@@ -437,63 +544,14 @@ export default function Performance({ ctx }: { ctx: AppCtx }) {
                 </tr>
               )}
               {filtered.map((p) => (
-                <tr key={p.pid} className={`${p.isForeground ? 'row-fg' : ''} ${p.isGame ? 'row-game' : ''}`}>
-                  <td>
-                    <div className="proc-cell">
-                      <span className={`proc-dot ${p.isGame ? 'is-game' : p.isForeground ? 'is-fg' : p.eco ? 'is-eco' : p.protected ? 'is-sys' : ''}`} />
-                      <div className="proc-name-wrap">
-                        <div className="proc-name">{p.name}</div>
-                        <div className="proc-path" title={p.exe}>{p.exe || '系统进程'}</div>
-                      </div>
-                    </div>
-                  </td>
-                  <td className="num mono">{p.pid}</td>
-                  <td className="num">
-                    <div className="cpu-cell">
-                      <b>{p.cpu.toFixed(1)}%</b>
-                      <div className="cpu-bar"><i style={{ width: `${Math.min(100, p.cpu)}%` }} /></div>
-                    </div>
-                  </td>
-                  <td className="num mono">{p.memoryMb >= 1024 ? `${(p.memoryMb / 1024).toFixed(2)} GB` : `${p.memoryMb.toFixed(1)} MB`}</td>
-                  <td>
-                    <div className="tag-row">
-                      {p.isGame && <Tag tone="cyan">游戏</Tag>}
-                      {p.isForeground && <Tag tone="lime">前台</Tag>}
-                      {p.eco && <Tag tone="green">EcoQoS</Tag>}
-                      {p.protected && <Tag tone="muted"><Lock size={10} /> 受保护</Tag>}
-                      {!p.isGame && !p.isForeground && !p.eco && !p.protected && <span className="muted-note">普通</span>}
-                    </div>
-                  </td>
-                  <td>
-                    <Select
-                      value={PRIORITIES.some((x) => x.value === p.priority) ? p.priority : 'normal'}
-                      options={PRIORITIES}
-                      disabled={p.protected || pendingPid === p.pid}
-                      onChange={(v) => void changePriority(p, v)}
-                      title={p.protected ? '受保护进程不可调整' : '调整进程优先级'}
-                    />
-                  </td>
-                  <td className="act-col">
-                    <div className="row-actions">
-                      <button
-                        className={`row-act ${p.eco ? 'is-on' : ''}`}
-                        title={p.protected ? '受保护进程不支持效率模式' : p.eco ? '关闭效率模式' : '开启效率模式（EcoQoS）'}
-                        disabled={p.protected || pendingPid === p.pid}
-                        onClick={() => void toggleEco(p)}
-                      >
-                        {pendingPid === p.pid ? <Spinner size={14} /> : <Leaf size={14} />}
-                      </button>
-                      <button
-                        className="row-act row-act--danger"
-                        title={p.protected ? '受保护进程不可结束' : '结束进程'}
-                        disabled={p.protected || pendingPid === p.pid}
-                        onClick={() => void killProc(p)}
-                      >
-                        <Skull size={14} />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
+                <ProcRow
+                  key={p.pid}
+                  p={p}
+                  pending={pending && pending.pid === p.pid ? (pending.action === 'kill' ? 'kill' : 'eco') : null}
+                  onEco={toggleEco}
+                  onPriority={changePriority}
+                  onKill={killProc}
+                />
               ))}
             </tbody>
           </table>

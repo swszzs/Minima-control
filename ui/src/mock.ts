@@ -7,7 +7,7 @@ const nowMs = () => Date.now();
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
 
 const caps = {
-  appVersion: '0.1.17',
+  appVersion: '0.1.18',
   osName: 'Windows 11',
   osBuild: 26200,
   osUbr: 7623,
@@ -49,6 +49,7 @@ const defaultSettings = {
   lastMemoryClean: 0,
   game: {
     ecoqosBackground: false,
+    memoryTrim: false,
     highPerfPower: false,
     pauseMaintenance: false,
     muteNotifications: false,
@@ -67,6 +68,7 @@ const defaultSettings = {
 
 const recommendedGame = {
   ecoqosBackground: true,
+  memoryTrim: true,
   highPerfPower: true,
   pauseMaintenance: true,
   muteNotifications: false,
@@ -160,6 +162,7 @@ let scene: any = {
   powerPlan: { guid: caps.powerPlanGuid, name: '平衡', switched: false },
   notificationsMuted: false,
   ecoManaged: 1,
+  memoryTrimmed: 0,
   autoDetect: true,
   strategy: clone(settings.game),
   fps: null,
@@ -455,6 +458,7 @@ function recalcHealth() {
   if (settings.backgroundEcoqos) perf += 15;
   if (settings.autoGameMode && settings.modules.game) perf += 10;
   if (settings.game.ecoqosBackground) perf += 10;
+  if (settings.game.memoryTrim) perf += 10;
   if (settings.game.highPerfPower) perf += 10;
   if (!settings.overlay.enabled) perf += 5;
   perf = Math.min(100, perf);
@@ -528,6 +532,7 @@ function enterGame(game?: any) {
     powerPlan: { guid: '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c', name: '高性能', switched: true },
     notificationsMuted: false,
     ecoManaged: 14,
+    memoryTrimmed: settings.game.memoryTrim ? 6 : 0,
   };
   processes = processes.map((p) => {
     if (p.pid === g.pid) return { ...p, isForeground: true, isGame: true, eco: false, status: 'game', priority: 'high' };
@@ -576,6 +581,7 @@ function exitGame() {
     maintenancePaused: false,
     powerPlan: { guid: caps.powerPlanGuid, name: '平衡', switched: false },
     ecoManaged: 1,
+    memoryTrimmed: 0,
   };
   processes = processes.map((p) => {
     if (p.isGame) return { ...p, isGame: false, status: 'normal', priority: 'normal' };
@@ -1041,7 +1047,7 @@ export async function mockCall(cmd: string, args: any = {}): Promise<any> {
     case 'update.check':
       return {
         currentVersion: caps.appVersion,
-        currentVersionCode: 20321,
+        currentVersionCode: 20322,
         latest: {
           version: '0.2.0',
           versionCode: 20305,

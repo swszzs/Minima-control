@@ -37,6 +37,23 @@ pub fn probe_thermal() -> bool {
 
 pub const PDH_MORE_DATA: u32 = 0x8000_07D2;
 
+/// UTF-16 实例名与 ASCII 小写关键字的大小写无关包含判断（不分配字符串）
+fn utf16_contains_ascii_ci(hay: &[u16], needle_lower: &str) -> bool {
+    let nb = needle_lower.as_bytes();
+    if nb.is_empty() || hay.len() < nb.len() {
+        return false;
+    }
+    hay.windows(nb.len()).any(|w| {
+        w.iter().zip(nb).all(|(c, b)| {
+            if *c >= 128 {
+                return false;
+            }
+            let lc = if (b'A' as u16..=b'Z' as u16).contains(c) { *c + 32 } else { *c };
+            lc == *b as u16
+        })
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MetricsSnapshot {
@@ -120,19 +137,19 @@ impl PdhCounters {
         }
     }
 
-    unsafe fn array_values(&self, counter: isize) -> Vec<(String, f64)> {
-        let mut out = Vec::new();
+    /// 遍历数组计数器条目，直接把 UTF-16 实例名交给回调，避免每秒为每个实例分配 String
+    unsafe fn visit_array<F: FnMut(&[u16], f64)>(&self, counter: isize, mut f: F) {
         if counter == 0 {
-            return out;
+            return;
         }
         let mut size: u32 = 0;
         let mut count: u32 = 0;
         let rc = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut size, &mut count, std::ptr::null_mut());
         if rc != PDH_MORE_DATA && rc != 0 {
-            return out;
+            return;
         }
         if size == 0 || count == 0 {
-            return out;
+            return;
         }
         let mut buf = vec![0u64; (size as usize + 7) / 8 + 1];
         let rc = PdhGetFormattedCounterArrayW(
@@ -143,25 +160,31 @@ impl PdhCounters {
             buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W,
         );
         if rc != 0 {
-            return out;
+            return;
         }
         let items = buf.as_ptr() as *const PDH_FMT_COUNTERVALUE_ITEM_W;
         for i in 0..count as usize {
             let item = &*items.add(i);
             let status = item.FmtValue.CStatus;
             if status == 0 || status == 1 {
-                let name = if item.szName.is_null() {
-                    String::new()
+                let name: &[u16] = if item.szName.is_null() {
+                    &[]
                 } else {
                     let mut len = 0usize;
                     while *item.szName.add(len) != 0 && len < 256 {
                         len += 1;
                     }
-                    String::from_utf16_lossy(std::slice::from_raw_parts(item.szName, len))
+                    std::slice::from_raw_parts(item.szName, len)
                 };
-                out.push((name, item.FmtValue.Anonymous.doubleValue));
+                f(name, item.FmtValue.Anonymous.doubleValue);
             }
         }
+    }
+
+    #[cfg(test)]
+    unsafe fn array_values(&self, counter: isize) -> Vec<(String, f64)> {
+        let mut out = Vec::new();
+        self.visit_array(counter, |name, v| out.push((String::from_utf16_lossy(name), v)));
         out
     }
 
@@ -179,36 +202,32 @@ impl PdhCounters {
     }
 
     fn gpu_usage(&self) -> f32 {
+        let mut sum = 0.0f64;
         unsafe {
-            let vals = self.array_values(self.gpu);
-            let mut sum = 0.0f64;
-            for (name, v) in &vals {
-                // 仅统计 3D / Compute / Graphics 类引擎，避免 Copy/Video 引擎重复叠加
-                let lower = name.to_lowercase();
-                if lower.contains("engtype_3d") || lower.contains("engtype_compute") || lower.contains("engtype_graphics") || lower.contains("engtype_highpriority3d") {
-                    if *v > 0.0 && *v < 1000.0 {
-                        sum += *v;
-                    }
+            self.visit_array(self.gpu, |name, v| {
+                // 仅统计 3D / Compute / Graphics 类引擎，避免 Copy/Video 引擎重复叠加；大小写无关匹配不分配字符串
+                const KEYS: [&str; 4] = ["engtype_3d", "engtype_compute", "engtype_graphics", "engtype_highpriority3d"];
+                if v > 0.0 && v < 1000.0 && KEYS.iter().any(|k| utf16_contains_ascii_ci(name, k)) {
+                    sum += v;
                 }
-            }
-            sum.clamp(0.0, 100.0) as f32
+            });
         }
+        sum.clamp(0.0, 100.0) as f32
     }
 
     fn thermal_c(&self) -> Option<f32> {
+        let mut best: Option<f32> = None;
         unsafe {
-            let vals = self.array_values(self.thermal);
-            let mut best: Option<f32> = None;
-            for (_, kelvin) in vals {
+            self.visit_array(self.thermal, |_, kelvin| {
                 if kelvin > 250.0 && kelvin < 450.0 {
                     let c = (kelvin - 273.15) as f32;
                     if c > 15.0 && c < 120.0 {
                         best = Some(best.map_or(c, |b| b.max(c)));
                     }
                 }
-            }
-            best
+            });
         }
+        best
     }
 
     fn disk(&self) -> (f32, f32) {
@@ -272,6 +291,18 @@ fn default_gateway() -> Option<[u8; 4]> {
     crate::network::default_gateway_v4()
 }
 
+/// 窗口隐藏到托盘/最小化时是否需要继续高频采样：
+/// 有悬浮窗、处于游戏会话（需要战绩/卡顿统计）或启用了自动内存清理（阈值依赖实时内存占用）时继续，否则暂停以降低驻留占用。
+fn sampling_needed(state: &AppState) -> bool {
+    if !state.monitor_enabled.load(Ordering::Relaxed) {
+        return false;
+    }
+    if crate::tray::is_main_visible() || state.overlay.is_enabled() || state.auto_clean_active.load(Ordering::Relaxed) {
+        return true;
+    }
+    state.scene.lock().map(|s| s.game_mode).unwrap_or(false)
+}
+
 fn net_quality_thread(state: Arc<AppState>) {
     let handle = unsafe { IcmpCreateFile() };
     if handle == 0 || handle == -1 {
@@ -288,7 +319,10 @@ fn net_quality_thread(state: Arc<AppState>) {
         if state.shutting_down.load(Ordering::Relaxed) {
             break;
         }
-        if !state.settings_snapshot().modules.monitor {
+        if !sampling_needed(&state) {
+            history.clear();
+            rtts.clear();
+            probes = 0;
             if let Ok(mut l) = state.net_loss.lock() {
                 *l = None;
             }
@@ -555,11 +589,21 @@ fn spawn_presentmon(pm: &PathBuf, pid: u32, process_name: &str, frames: FrameMap
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .ok()?;
-    let stdout = child.stdout.take()?;
-    std::thread::Builder::new()
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    if std::thread::Builder::new()
         .name("minima-fps-reader".into())
         .spawn(move || read_presentmon(stdout, frames))
-        .ok()?;
+        .is_err()
+    {
+        // 读取线程创建失败时必须结束子进程，避免遗留无人消费的 PresentMon 孤儿进程
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    }
     Some(child)
 }
 
@@ -571,7 +615,9 @@ fn fresh_frames(q: &VecDeque<(Instant, f32)>) -> bool {
 
 /// 计算 FPS：优先使用目标 PID；按进程名采集到多个 PID 时取最近仍在呈现帧的进程
 fn compute_fps(frames: &FrameMap, preferred_pid: u32) -> Option<(u32, f32)> {
-    let map = frames.lock().ok()?;
+    let mut map = frames.lock().ok()?;
+    // 清理长时间无新帧的旧 PID 条目，避免进程反复重启时帧缓存映射持续累积
+    map.retain(|pid, q| *pid == preferred_pid || fresh_frames(q));
     let pid = if map.get(&preferred_pid).map(fresh_frames).unwrap_or(false) {
         preferred_pid
     } else {
@@ -605,7 +651,8 @@ const NON_GAME_EXES: &[&str] = &[
     "notepad.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "conhost.exe", "mintty.exe",
     "code.exe", "devenv.exe", "idea64.exe", "pycharm64.exe", "sublime_text.exe", "msedge.exe", "chrome.exe",
     "firefox.exe", "brave.exe", "opera.exe", "360se.exe", "360chrome.exe", "qqbrowser.exe", "wechat.exe",
-    "weixin.exe", "qq.exe", "tim.exe", "dingtalk.exe", "feishu.exe", "lark.exe", "discord.exe", "telegram.exe",
+    "weixin.exe", "wechatappex.exe", "wechatapp.exe", "wechatplayer.exe", "weixinplayer.exe", "wxwork.exe",
+    "qq.exe", "tim.exe", "dingtalk.exe", "feishu.exe", "lark.exe", "discord.exe", "telegram.exe",
     "slack.exe", "steam.exe", "epicgameslauncher.exe", "wegame.exe", "battle.net.exe", "potplayermini64.exe",
     "potplayer.exe", "vlc.exe", "mpv.exe", "wmplayer.exe", "video.ui.exe", "photos.exe", "microsoft.photos.exe",
     "obs64.exe", "obs32.exe", "electron.exe",
@@ -655,12 +702,13 @@ fn fps_thread(state: Arc<AppState>) {
         if state.shutting_down.load(Ordering::Relaxed) {
             break;
         }
-        if !state.settings_snapshot().modules.monitor {
+        if !sampling_needed(&state) {
             if let Some(child) = capture.take() {
                 stop_capture(&pm, child);
             }
             active_pid = 0;
             pending_pid = 0;
+            pending_name.clear();
             if let Ok(mut g) = state.fps.lock() {
                 *g = None;
             }
@@ -888,7 +936,7 @@ fn nvidia_thread(state: Arc<AppState>) {
         if state.shutting_down.load(Ordering::Relaxed) {
             break;
         }
-        if state.settings_snapshot().modules.monitor {
+        if sampling_needed(&state) {
             let mut data = nvml.as_ref().and_then(|api| api.poll());
             if data.is_none() && smi.is_file() {
                 if let Ok(out) = Command::new(&smi)
@@ -951,6 +999,7 @@ pub fn start_metrics_thread<F: Fn(AppEvent) + Send + Sync + 'static>(state: Arc<
                 Err(_) => return,
             };
             sys.refresh_cpu_usage();
+            sys.refresh_cpu_frequency();
             sys.refresh_memory();
             let mut networks = Networks::new_with_refreshed_list().ok();
             let mut disks = Disks::new_with_refreshed_list().ok();
@@ -972,8 +1021,8 @@ pub fn start_metrics_thread<F: Fn(AppEvent) + Send + Sync + 'static>(state: Arc<
                 if state.shutting_down.load(Ordering::Relaxed) {
                     break;
                 }
-                // 关闭性能监控模块后停止全部采样与推送，避免后台仍占用资源
-                if !state.settings_snapshot().modules.monitor {
+                // 关闭性能监控模块，或窗口隐藏且无悬浮窗/游戏会话/自动内存清理时暂停采样，降低后台占用
+                if !sampling_needed(&state) {
                     for _ in 0..5 {
                         if state.shutting_down.load(Ordering::Relaxed) {
                             return;
@@ -985,6 +1034,7 @@ pub fn start_metrics_thread<F: Fn(AppEvent) + Send + Sync + 'static>(state: Arc<
                 let tick_start = Instant::now();
                 pdh.collect();
                 sys.refresh_cpu_usage();
+                sys.refresh_cpu_frequency();
                 sys.refresh_memory();
                 if let Some(ref mut n) = networks {
                     n.refresh(true);
@@ -1085,9 +1135,12 @@ pub fn start_metrics_thread<F: Fn(AppEvent) + Send + Sync + 'static>(state: Arc<
                     }
                 }
 
-                state.overlay.update(&snapshot, &state.settings_snapshot().overlay);
-                let payload = serde_json::to_value(&snapshot).unwrap_or(serde_json::Value::Null);
-                send(AppEvent::Eval(js_event("metrics", &payload)));
+                state.overlay.update(&snapshot);
+                // 窗口隐藏到托盘/最小化时不再向 WebView 推送每秒指标，避免无谓的 IPC 与界面重绘
+                if crate::tray::is_main_visible() {
+                    let payload = serde_json::to_value(&snapshot).unwrap_or(serde_json::Value::Null);
+                    send(AppEvent::Eval(js_event("metrics", &payload)));
+                }
 
                 // 游戏会话采样在 Worker 中串行处理，避免与场景切换竞争
                 if state.scene.lock().map(|s| s.game_mode).unwrap_or(false) {
@@ -1134,8 +1187,38 @@ mod tests {
     }
 
     #[test]
-    fn stutter_detection_uses_frame_times() {
+    fn utf16_engine_name_match_is_case_insensitive() {
+        let hay: Vec<u16> = "pid_123_engtype_3D".encode_utf16().collect();
+        assert!(utf16_contains_ascii_ci(&hay, "engtype_3d"));
+        assert!(utf16_contains_ascii_ci(&hay, "pid_123"));
+        assert!(!utf16_contains_ascii_ci(&hay, "engtype_graphics"));
+        assert!(!utf16_contains_ascii_ci(&[], "engtype_3d"));
+        assert!(!utf16_contains_ascii_ci(&hay, ""));
+    }
+
+    #[test]
+    fn compute_fps_prunes_stale_pid_entries() {
         let frames: FrameMap = Arc::new(Mutex::new(HashMap::new()));
+        {
+            let mut m = frames.lock().unwrap();
+            m.insert(1, VecDeque::from([(Instant::now() - Duration::from_secs(10), 16.6)]));
+            let mut q = VecDeque::new();
+            let now = Instant::now();
+            for i in 0..30 {
+                q.push_back((now - Duration::from_millis((30 - i) * 16), 16.6));
+            }
+            m.insert(2, q);
+        }
+        let fps = compute_fps(&frames, 2).expect("活跃 PID 应计算 FPS");
+        assert_eq!(fps.0, 2);
+        assert!(fps.1 > 40.0 && fps.1 < 80.0, "fps={}", fps.1);
+        let map = frames.lock().unwrap();
+        assert!(!map.contains_key(&1), "过期 PID 条目应被清理");
+        assert!(map.contains_key(&2));
+    }
+
+    #[test]
+    fn stutter_detection_uses_frame_times() {        let frames: FrameMap = Arc::new(Mutex::new(HashMap::new()));
         {
             let mut m = frames.lock().unwrap();
             let q = m.entry(42).or_default();

@@ -57,9 +57,9 @@ Get-FileHash .\Minima.exe -Algorithm SHA256
 
 ## What signing does and does not mean
 
-- ✅ The binary was built by CI from this repository's source and was not tampered with by a third party
-- ✅ The release was reviewed and approved by the project maintainer
-- ❌ It does not mean the code has been security-audited, nor does it constitute any warranty of fitness
+The binary was built by CI from this repository's source and was not tampered with by a third party
+The release was reviewed and approved by the project maintainer
+It does not mean the code has been security-audited, nor does it constitute any warranty of fitness
 
 ## Privacy
 

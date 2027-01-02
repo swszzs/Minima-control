@@ -12,7 +12,7 @@ import {
   Sparkles,
   Timer,
   Zap,
-} from 'lucide-react';
+} from '../components/icons';
 import { call } from '../api';
 import type { AppCtx } from '../ctx';
 import { RadialGauge } from '../components/charts';

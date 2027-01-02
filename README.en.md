@@ -4,7 +4,7 @@
 
 **A Windows 11 performance and system-optimization tool · Rust + WebView2 native window · Every change is reversible**
 
-[![Version](https://img.shields.io/badge/version-0.1.17-3fb950?style=flat-square)](https://github.com/swszzs/Minima-control)
+[![Version](https://img.shields.io/badge/version-0.1.18-3fb950?style=flat-square)](https://github.com/swszzs/Minima-control)
 [![Platform](https://img.shields.io/badge/platform-Windows%2011%20x64-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/swszzs/Minima-control)
 [![Rust](https://img.shields.io/badge/Rust-2021-000000?style=flat-square&logo=rust&logoColor=white)](https://github.com/swszzs/Minima-control)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://github.com/swszzs/Minima-control)
@@ -14,7 +14,7 @@
 
 [简体中文](README.md) · **English**
 
-[**⬇ Download**](https://github.com/swszzs/Minima-control/releases/latest) · [Features](#features) · [Quick start](#quick-start) · [Packaging & release](#packaging--release) · [FAQ](#faq)
+[**Download**](https://github.com/swszzs/Minima-control/releases/latest) · [Features](#features) · [Quick start](#quick-start) · [Packaging & release](#packaging--release) · [FAQ](#faq)
 
 </div>
 
@@ -64,28 +64,28 @@ Three principles run through the whole implementation:
 
 | Page | Capabilities |
 | :--- | :--- |
-| 🏠 **Dashboard** | System health score (startup items / services / privacy / performance), live CPU·GPU·memory·disk·network charts, scenario status and pending-restore reminders |
-| 📈 **Performance** | Per-second metrics, per-process CPU / memory ranking, FPS and temperatures via PresentMon, desktop overlay (position / metrics / opacity configurable, adaptive to mixed-DPI multi-monitor setups) |
-| 🎮 **Game mode** | One-click switch: background processes to EcoQoS efficiency mode, power plan to high performance, auto-maintenance paused, notifications silenced, foreground process elevated; detects games automatically and restores original priorities on exit |
+| **Dashboard** | System health score (startup items / services / privacy / performance), live CPU·GPU·memory·disk·network charts, scenario status and pending-restore reminders |
+| **Performance** | Per-second metrics, per-process CPU / memory ranking, FPS and temperatures via PresentMon, desktop overlay (position / metrics / opacity configurable, adaptive to mixed-DPI multi-monitor setups) |
+| **Game mode** | One-click switch: background processes to EcoQoS efficiency mode, background memory control (lower third-party background process memory priority and trim working sets — never suspends or kills processes, original memory priorities restored on exit), power plan to high performance, auto-maintenance paused, notifications silenced, foreground process elevated; detects games automatically and restores original priorities on exit |
 
 ### System tuning
 
 | Page | Capabilities |
 | :--- | :--- |
-| 🚀 **Startup** | Enumerates startup items, auto-start services and drivers, labels risk levels, toggles enable/disable |
-| 🧹 **Cleanup** | Statistically cleans temp files, update cache, crash dumps and more per category; protects against directory-junction escapes and reports deletion failures truthfully |
-| 📦 **Debloat** | Uninstall / disable preinstalled UWP apps (critical components are rejected by an allow-deny list); 6 recommended privacy tweaks: telemetry, advertising ID, activity history, Start menu suggestions, lock-screen ads, Delivery Optimization P2P |
-| 🖥 **GPU** | Multi-adapter info, HAGS hardware-accelerated GPU scheduling (requires restart), vendor control-panel entry, per-app GPU preference, disable fullscreen optimizations (FSO) |
-| 💾 **Memory** | Memory usage and commit, top processes, working-set trimming and standby-list purge, disk capacity overview |
-| 🌐 **Network** | Adapter status, measured latency / packet loss, one-click DNS presets (incl. IPv6), TCP stack tweaks (each labelled with risk and admin requirement) |
-| 🔄 **Windows Update** | Pauses Windows Update until 9999 with auto-renewal; Windows 10 / older Windows 11 also get a compatible policy; one-click resume restores the original settings |
+| **Startup** | Enumerates startup items, auto-start services and drivers, labels risk levels, toggles enable/disable |
+| **Cleanup** | Statistically cleans temp files, update cache, crash dumps and more per category; protects against directory-junction escapes and reports deletion failures truthfully |
+| **Debloat** | Uninstall / disable preinstalled UWP apps (critical components are rejected by an allow-deny list); 6 recommended privacy tweaks: telemetry, advertising ID, activity history, Start menu suggestions, lock-screen ads, Delivery Optimization P2P |
+| **GPU** | Multi-adapter info, HAGS hardware-accelerated GPU scheduling (requires restart), vendor control-panel entry, per-app GPU preference, disable fullscreen optimizations (FSO) |
+| **Memory** | Memory usage and commit, top processes, working-set trimming and standby-list purge, disk capacity overview |
+| **Network** | Adapter status, measured latency / packet loss, one-click DNS presets (incl. IPv6), TCP stack tweaks (each labelled with risk and admin requirement) |
+| **Windows Update** | Pauses Windows Update until 9999 with auto-renewal; Windows 10 / older Windows 11 also get a compatible policy; one-click resume restores the original settings |
 
 ### Console
 
 | Page | Capabilities |
 | :--- | :--- |
-| ⬇️ **Software update** | Checks the update manifest, shows release notes, verifies SHA-256 and file size after download, runs a startup health probe after install and rolls back automatically if initialisation fails |
-| ⚙️ **Settings & restore** | Module switches (disabled pages are hidden from navigation), start with Windows, start page, confirm-before-dangerous-action, auto update, auto-maintenance interval, rules & local data management, restore management for all changes |
+| **Software update** | Checks the update manifest, shows release notes, verifies SHA-256 and file size after download, runs a startup health probe after install and rolls back automatically if initialisation fails |
+| **Settings & restore** | Module switches (disabled pages are hidden from navigation), start with Windows, start page, confirm-before-dangerous-action, auto update, auto-maintenance interval, rules & local data management, restore management for all changes |
 
 ## Tech stack
 
@@ -98,7 +98,7 @@ Backend  Rust 2021
       └─ include_dir      embeds the frontend build into the exe
 
 Frontend  React 19 + TypeScript + Vite 6
-      ├─ lucide-react     icons
+      ├─ Minima Glyph     hand-drawn duotone line icon set (components/icons.tsx, no third-party icon library)
       └─ hand-written CSS no UI framework, zero runtime style dependencies
 
 Packaging  embed-resource       elevation manifest + icon embedding
@@ -117,7 +117,7 @@ Packaging  embed-resource       elevation manifest + icon embedding
 │  ├─ state.rs                Shared runtime state
 │  ├─ events.rs               App event definitions and background event forwarding
 │  ├─ metrics.rs              Performance metrics (CPU / memory / disk / network / temperature)
-│  ├─ processes.rs            Process scanning and EcoQoS efficiency-mode handling
+│  ├─ processes.rs            Process scanning, EcoQoS efficiency-mode and background memory-control handling
 │  ├─ game.rs                 Game detection, game-mode switching and frame-time capture
 │  ├─ overlay.rs              Desktop overlay window
 │  ├─ gpu.rs                  GPU info, HAGS, FSO, GPU preference
@@ -138,7 +138,7 @@ Packaging  embed-resource       elevation manifest + icon embedding
 │  ├─ index.html              Dev entry page
 │  ├─ package.json            Frontend dependencies and scripts (dev / build)
 │  ├─ tsconfig.json           TypeScript configuration
-│  ├─ vite.config.ts          Vite config (outputs to ui/web)
+│  ├─ vite.config.ts          Vite config (outputs to ui/web, pre-compresses into ui/web-embed)
 │  ├─ src/
 │  │  ├─ main.tsx             React entry
 │  │  ├─ App.tsx              Root component: navigation, page routing and global state
@@ -148,10 +148,10 @@ Packaging  embed-resource       elevation manifest + icon embedding
 │  │  ├─ mock.ts              Mock backend for browser preview
 │  │  ├─ types.ts             Shared frontend/backend types
 │  │  ├─ styles.css           Global styles
-│  │  ├─ assets/              Static UI assets (tech-orb.svg)
-│  │  ├─ components/          Shared components (Logo / charts / UI primitives)
+│  │  ├─ components/          Shared components (Logo / icon set / charts / UI primitives; icons hand-drawn in icons.tsx)
 │  │  └─ pages/               12 feature pages
-│  └─ web/                    Frontend build output, embedded into the exe by include_dir (generated by npm run build)
+│  ├─ web/                    Frontend build output for preview / debugging (generated by npm run build)
+│  └─ web-embed/              Pre-compressed frontend assets (.z), embedded into the exe by include_dir (generated at build time)
 ├─ rules/                     Sample rules (apps.json / games.json / services.json; runtime rules are synced from the cloud)
 ├─ assets/                    minima.ico, PresentMon.exe, WebView2Loader.dll
 ├─ installer/
@@ -213,7 +213,7 @@ cargo run
 ```
 
 > [!IMPORTANT]
-> `npm run build` in `ui` runs `tsc --noEmit` first, then `vite build` into `ui/web`; the Rust side embeds that directory via `include_dir`. **After changing the frontend you must run `cargo build` again** — refreshing the window alone will not show changes.
+> `npm run build` in `ui` runs `tsc --noEmit` first, then `vite build` into `ui/web`, and pre-compresses the output into `ui/web-embed`; the Rust side embeds the compressed assets via `include_dir` and inflates them per request. **After changing the frontend you must run `cargo build` again** — refreshing the window alone will not show changes.
 
 ## Packaging & release
 
@@ -223,8 +223,8 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 
 # Specify version and package URL prefix (the prefix is kept privately by the maintainer and never written to the repo)
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1 `
-  -Version 0.1.17 `
-  -VersionCode 20321 `
+  -Version 0.1.18 `
+  -VersionCode 20322 `
   -PkgUrlBase <package-url-prefix>
 
 # Re-package only, reusing existing build output
@@ -251,8 +251,8 @@ Official builds are distributed only through [GitHub Releases](https://github.co
 Verify hash and signature before installing or upgrading:
 
 ```powershell
-Get-FileHash .\Minima_0.1.17.exe -Algorithm SHA256
-Get-AuthenticodeSignature .\Minima_0.1.17.exe | Format-List Status, SignerCertificate
+Get-FileHash .\Minima_0.1.18.exe -Algorithm SHA256
+Get-AuthenticodeSignature .\Minima_0.1.18.exe | Format-List Status, SignerCertificate
 ```
 
 Builds are produced by CI from this repository and submitted to [SignPath](https://signpath.org/) for manual per-version approval; builds that are not signed are not released. See the [Code signing policy](CODE_SIGNING_POLICY.en.md).
@@ -387,8 +387,8 @@ The frontend build is embedded into `Minima.exe`; you need to run `cargo build` 
 
 | Item | Value |
 | :--- | :--- |
-| App version | `0.1.17` |
-| Version code | `20321` |
+| App version | `0.1.18` |
+| Version code | `20322` |
 | Minimum OS | Windows 11 x64 |
 
 ## Disclaimer

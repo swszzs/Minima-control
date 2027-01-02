@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -22,8 +22,8 @@ import {
   Wifi,
   X,
   Zap,
-  type LucideIcon,
-} from 'lucide-react';
+  type IconComponent,
+} from './components/icons';
 import { call, initBridge, onEvent } from './api';
 import type { AppCtx, ConfirmOptions } from './ctx';
 import { formatAgo, formatBytes, formatDuration } from './format';
@@ -48,21 +48,23 @@ import type {
 import { Modal, Spinner, Toasts } from './components/ui';
 import { LogoMark } from './components/Logo';
 import Dashboard from './pages/Dashboard';
-import Performance from './pages/Performance';
-import GameCenter from './pages/GameCenter';
-import Startup from './pages/Startup';
-import Cleanup from './pages/Cleanup';
-import Debloat from './pages/Debloat';
-import Gpu from './pages/Gpu';
-import Memory from './pages/Memory';
-import Network from './pages/Network';
-import WinUpdate from './pages/WinUpdate';
-import UpdatePage from './pages/Update';
-import SettingsPage from './pages/Settings';
+
+// 页面按需加载：首屏只解析总览页，其余页面首次访问时再加载对应分包，降低启动解析与常驻内存
+const Performance = lazy(() => import('./pages/Performance'));
+const GameCenter = lazy(() => import('./pages/GameCenter'));
+const Startup = lazy(() => import('./pages/Startup'));
+const Cleanup = lazy(() => import('./pages/Cleanup'));
+const Debloat = lazy(() => import('./pages/Debloat'));
+const Gpu = lazy(() => import('./pages/Gpu'));
+const Memory = lazy(() => import('./pages/Memory'));
+const Network = lazy(() => import('./pages/Network'));
+const WinUpdate = lazy(() => import('./pages/WinUpdate'));
+const UpdatePage = lazy(() => import('./pages/Update'));
+const SettingsPage = lazy(() => import('./pages/Settings'));
 
 initBridge();
 
-const NAV: { group: string; items: { id: PageId; label: string; icon: LucideIcon; module?: keyof Modules; sub?: string }[] }[] = [
+const NAV: { group: string; items: { id: PageId; label: string; icon: IconComponent; module?: keyof Modules; sub?: string }[] }[] = [
   {
     group: '指挥中心',
     items: [
@@ -650,7 +652,11 @@ export default function App() {
 
         <main className="content" ref={contentRef}>
           <div className="content-inner">
-            <ErrorBoundary key={page}>{renderPage()}</ErrorBoundary>
+            <ErrorBoundary key={page}>
+              <Suspense fallback={<div className="page-loading"><Spinner size={18} /> 正在加载页面…</div>}>
+                {renderPage()}
+              </Suspense>
+            </ErrorBoundary>
           </div>
         </main>
       </div>
